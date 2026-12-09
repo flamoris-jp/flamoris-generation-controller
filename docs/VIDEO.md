@@ -5,7 +5,7 @@ version 3 and its own frame grid. The Wan version-2 contract below is retained.
 
 Owner: [Controller #31](https://github.com/flamoris-jp/flamoris-generation-controller/issues/31),
 resumed from [Generation #25](https://github.com/flamoris-jp/flamoris-generation-mcp/issues/25).
-**1.2.1 adds installed native SaveVideo V3 compatibility; real GPU acceptance pending.**
+**1.2.1 adds native SaveVideo V3 compatibility; CI does not establish GPU/model qualification.**
 
 `video.generate` uses the existing ComfyUI provider and the same JobStore,
 input leases, reservation journal and asset store as Image/Speech/Music. There
@@ -114,7 +114,7 @@ history `images`, with filename/subfolder/type. Primary source anchors:
 [SaveVideo and CreateVideo](https://github.com/Comfy-Org/ComfyUI/blob/c194dd00cd42aa18d9dbf27d977bf6b85d9ea565/comfy_extras/nodes_video.py),
 [PreviewVideo.as_dict](https://github.com/Comfy-Org/ComfyUI/blob/c194dd00cd42aa18d9dbf27d977bf6b85d9ea565/comfy_api/latest/_ui.py),
 [Wan image conditioning](https://github.com/Comfy-Org/ComfyUI/blob/c194dd00cd42aa18d9dbf27d977bf6b85d9ea565/comfy_extras/nodes_wan.py).
-These source contracts are not an installed LIME receipt.
+These upstream source contracts do not establish the state of an installed runtime.
 
 Only the declared output node can publish a single MP4 in
 `flamoris/<job_id>_<counter>_.mp4`. Wrong container, another job prefix,
@@ -137,52 +137,28 @@ licensing/distribution terms. Model weights and generated media retain their
 separate terms. No third-party implementation, weights or production media is
 copied into this repository.
 
-## Real-machine acceptance still required
+## Deployment qualification checklist
 
-Generation MCP / Controller 1.2.0 were released and deployed. The subsequent
-read-only operator preflight confirms installed Wan I2V nodes and the native
-V3 SaveVideo schema at ComfyUI revision
-`c194dd00cd42aa18d9dbf27d977bf6b85d9ea565`. Both FP8 weights are present on the
-host, but the operator node policy excludes required video classes and the
-model links resolve outside the Generation model mount. These need deliberate
-operator configuration; Controller confinement must not be weakened. Version
-1.2.0 did not support that installed SaveVideo schema. The V3 metadata fixture
-in this repository contains only native node schemas, with no host paths or
-production media. It verifies registration compatibility, not GPU inference.
+CI uses synthetic conditioning graphs, native/legacy node metadata and temporary
+encoded media. An operator must separately check the selected deployment's
+trusted node/model identities, actual reviewed API export, managed inputs,
+resource limits and runtime exclusivity before execution. Configure missing
+policy or model bindings through the authorized operator path; never relax
+catalog confinement or bypass a denied graph through another ingress.
 
-A new minimal graph candidate was reconstructed from pinned public AnimeGen
-FP8 distributor material because the old successful export was unavailable.
-It remains unqualified until installed validation, managed image staging,
-actual GPU execution, verified MP4 retrieval and visual review succeed. No
-AnimeGen job has been submitted. Static/fake-provider tests are not live
-acceptance receipts. The Kachinco project remains unchanged.
+For each approved mode, inspect the decoded MP4 for dimensions, FPS, frame count,
+duration and endpoint behavior. A generic 81-frame / 16-FPS clip lasts 5.0625
+seconds; preserve the last frame rather than silently trimming it. Technical
+completion, image fidelity, motion quality and resource capacity are different
+assessments. Source/CI does not certify any installed host or production graph.
 
-Phase 1 uses the actual FP8 high/low model and four-step Lightning graph after
-checking installed identities, licenses and `--disable-pinned-memory`. Inspect
-shared authority for active/unknown work, then activate ComfyUI through LIME
-Manager's GPU exclusivity rather than direct systemd control. Record and restore
-the preceding runtime when work is settled. Deploy the matched facade candidate
-with this Controller pin before expecting video registration through MCP.
+Record actual host/runtime versions, launch flags, model/LoRA hashes, input
+material, private paths, credential roles (never secret values), JOB/result IDs
+and visual/resource results
+in private operating records. Public documentation carries the contract and
+reproducible synthetic tests, not environment-specific execution plans.
 
-Use the existing `red-shoes.webp` as the unmodified managed start image. Prompt:
-
-> The red high heels perform a graceful, precise tango step on a glossy black
-> floor. Subtle reflections and flowing shadows. Fixed camera, consistent shoes
-> and proportions, monochrome with crimson accents, elegant cinematic anime
-> style. No text, no zoom, no morphing.
-
-Use 81 frames at 16 FPS and dimensions selected from the **real successful graph
-and input aspect ratio**. The encoded duration is **5.0625 seconds**, not exactly
-5.0. Do not trim the final FLF2V pose silently to obtain a round duration. Record
-definition digest, input digests, model/LoRA revisions, seed, effective graph
-parameters, job/result/asset IDs, MP4 hash, decoded dimensions/rate/count/duration,
-elapsed time, sampled GPU/VRAM peak and visible quality. Keep private topology,
-paths, credentials and production media out of public Issues/commits.
-
-Phase 2 requires a separately reviewed FLF2V export plus an approved final-pose
-image. Compare identical seeds/settings where valid, endpoint image fidelity,
-motion, artifacts, elapsed time and observed VRAM. Report model incompatibility
-explicitly; Phase 1 remains independently usable.
+## Future clip chaining
 
 Future clip chaining can publish a `last_frame` PNG derived from the **decoded
 verified MP4**, then reuse the ordinary `inputs.create` managed snapshot for

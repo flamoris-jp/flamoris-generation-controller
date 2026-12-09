@@ -21,8 +21,8 @@ authentication; keep it private. `FLAMORIS_IRODORI_TIMEOUT` bounds the entire
 recording request to 5–1800 seconds (default 900). This budget includes reference
 preparation, synthesis, waveform decoding, watermarking and response transfer.
 An explicit existing value of 300 remains 300; update the operator configuration
-when deploying the longer budget. A fifteen-second recording was observed to
-finish in 315.78 seconds, after the previous maximum budget had expired.
+when adopting the longer budget. Synthesis and post-processing may exceed the
+requested audio duration; the request timeout remains a separate finite bound.
 
 `FLAMORIS_IRODORI_CONFIG` remains the original CLI transport. Configure exactly
 one transport. No configuration leaves Speech disabled. The HTTP adapter checks
