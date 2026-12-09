@@ -1,5 +1,10 @@
 # Declarative image ComfyWorkFlows (Controller #26)
 
+Controller 1.4.0 adds a [bounded Real-ESRGAN single-image slice](IMAGE_UPSCALE.md)
+and the ordinary `upscale_model` catalog kind. The declaration/descriptor/recipe
+versions below remain unchanged. Node permission, reviewed model approval,
+managed input readiness and actual GPU acceptance are independent requirements.
+
 Controller 1.1.0 adds an optional `declaration` to `comfy.register(name, graph,
 declaration=None)` on both existing ingresses. Omitting it retains the exact
 checkpoint/reference profiles and their IDs. This is an image profile, not a

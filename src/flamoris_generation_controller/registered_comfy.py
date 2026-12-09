@@ -365,6 +365,9 @@ class ComfyDefinitions:
             }:
                 raise ValueError("Declared image binding mismatch")
             prompt = render(_graph, defaults, checked)
+            from .image_upscale import approved_models
+
+            approved_models(prompt, defaults, self.catalog)
             # Recheck substituted widgets against the immutable registration contract.
             self.validate_declared_prompt(recipe.definition_id, prompt)
             return render(_graph, defaults, checked, job_id=job_id)
@@ -399,6 +402,9 @@ class ComfyDefinitions:
         if not isinstance(node_specs, dict):
             raise ValueError("Installed ComfyUI node specifications are required")
         graph, decl = validate(graph, declaration, node_specs, self.allowed_nodes)
+        from .image_upscale import approved_models
+
+        approved_models(graph, decl, self.catalog, all_choices=True)
         specs = {node["class_type"]: node_specs[node["class_type"]] for node in graph.values()}
         # Check model defaults at registration; managed images are supplied at build.
         for spec in decl.parameters.values():

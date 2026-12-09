@@ -2,10 +2,14 @@
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
+from ..asset_files import AssetFiles
 from ..comfyui import ComfyUIClient
+from ..durable import Records
 from ..image_decode import decode_image
+from ..image_upscale import contract, input_dimensions, output_item, verified_image
 from ..models import ModelCatalog
 from ..reference_comfy import IMAGE_NODES, ReferenceRecipe
 from ..video import VIDEO_BYTES, owned_video_output, verify_mp4, video_parameters
@@ -20,6 +24,7 @@ from ..workflows import (
 from .base import (
     GenerationRequest,
     JobSnapshot,
+    OutputPayloadInvalid,
     OutputRole,
     ProviderError,
     ProviderHealth,
@@ -78,6 +83,34 @@ class ComfyUIProvider:
         self._outputs: dict[tuple[str, str], dict] = {}
         self._output_nodes: dict[str, str] = {}
         self._videos: dict[str, tuple[str, dict]] = {}
+        self._upscales: dict[str, tuple[str, dict | None]] = {}
+        self._upscale_receipts = Records(settings.output_dir, "image-upscale-receipts-v1", 16384)
+
+    def restore_image_upscale(self, recipe, job_id, execution_id):
+        if not isinstance(recipe, DeclaredRecipe):
+            return
+        from ..declared_comfy import render
+
+        _name, graph, decl, _reference = self.workflows.definitions.get(recipe.definition_id)
+        expected = contract(render(graph, decl, recipe.parameters), decl)
+        if expected is None:
+            return
+        try:
+            receipt = self._upscale_receipts.read(job_id + ".json")
+            if (
+                not receipt
+                or receipt.get("version") != 1
+                or receipt.get("job_id") != job_id
+                or receipt.get("definition_id") != recipe.definition_id
+                or receipt.get("expected") != expected
+                or receipt.get("input", {}).get("input_id")
+                != recipe.images[expected["source_role"]]
+            ):
+                raise ValueError("Invalid upscale receipt")
+        except (ValueError, OSError, KeyError, TypeError):
+            self._upscales[execution_id] = (job_id, None)
+            return
+        self._upscales[execution_id] = (job_id, expected)
 
     def restore_video(self, recipe, job_id, execution_id):
         """Restore output expectations for acknowledged work, without posting again."""
@@ -160,6 +193,7 @@ class ComfyUIProvider:
             raise SubmissionRejected("Managed reference image storage is not available")
         output_node = self.workflows.definitions.output_node(recipe) if self.workflows else "7"
         posted = False
+        upscale_receipt = None
         try:
             images = (
                 recipe.images
@@ -180,6 +214,23 @@ class ComfyUIProvider:
                             raise ValueError("Reference image exceeds byte limit")
                     payload = bytes(data)
                     decode_image(payload, reader.metadata["mime_type"])
+                    if isinstance(recipe, DeclaredRecipe):
+                        decl = self.workflows.definitions.get(recipe.definition_id)[2]
+                        expected = contract(prompt, decl)
+                        if expected is not None:
+                            dimensions = input_dimensions(
+                                payload, reader.metadata["mime_type"], expected
+                            )
+                            approved = self.catalog.approve_upscale(expected["model_name"])
+                            upscale_receipt = {
+                                "version": 1,
+                                "job_id": job_id,
+                                "definition_id": recipe.definition_id,
+                                "expected": expected,
+                                "input": dict(reader.metadata),
+                                "input_dimensions": dimensions,
+                                "model": {k: approved[k] for k in ("id", "sha256", "native_scale")},
+                            }
                     name = self.input_copies.stage(job_id, payload, reader.metadata["mime_type"])
                     if isinstance(recipe, DeclaredRecipe):
                         declaration = self.workflows.definitions.get(recipe.definition_id)[2]
@@ -189,10 +240,14 @@ class ComfyUIProvider:
                         node = IMAGE_NODES[role] if isinstance(recipe, ReferenceRecipe) else "8"
                         prompt[node]["inputs"]["image"] = name
                     metadata[role] = dict(reader.metadata)
+                if upscale_receipt is not None:
+                    self._upscale_receipts.write(job_id + ".json", upscale_receipt)
                 self.input_copies.before_post(job_id)
                 posted = True
                 execution_id = await self.client.submit(prompt, job_id)
                 self._output_nodes[execution_id] = output_node
+                if upscale_receipt is not None:
+                    self._upscales[execution_id] = (job_id, upscale_receipt["expected"])
                 if isinstance(recipe, VideoRecipe):
                     declaration = self.workflows.definitions.get(recipe.definition_id)[2]
                     self._videos[execution_id] = (job_id, video_parameters(prompt, declaration))
@@ -265,12 +320,69 @@ class ComfyUIProvider:
     async def inspect(self, execution_id: str) -> JobSnapshot:
         raw = await self.client.inspect(execution_id)
         self._release_inputs(execution_id, raw)
-        return self._normalize(execution_id, raw)
+        return await self._checked_snapshot(execution_id, raw)
 
     async def cancel(self, execution_id: str) -> JobSnapshot:
         raw = await self.client.cancel(execution_id)
         self._release_inputs(execution_id, raw)
-        return self._normalize(execution_id, raw)
+        return await self._checked_snapshot(execution_id, raw)
+
+    async def _checked_snapshot(self, execution_id, raw):
+        upscale = self._upscales.get(execution_id)
+        if upscale is None or raw.get("status") != "completed":
+            return self._normalize(execution_id, raw)
+        job_id, expected = upscale
+        if expected is None:
+            raise ProviderError("Upscale receipt unavailable; reconcile without replay")
+        try:
+            item = output_item(raw, expected, job_id)
+        except (ValueError, TypeError, KeyError):
+            return self._invalid_upscale()
+        with AssetFiles(self.client.settings.output_dir, job_id) as files:
+            data = files.read("000.png", 64 * 1024**2)
+        if data is None:
+            # Transport failures remain retrievable observation errors, never a replay.
+            try:
+                data = await self.client.download(item)
+            except OutputPayloadInvalid:
+                return self._invalid_upscale()
+        try:
+            async with asyncio.timeout(30):
+                verified = await asyncio.to_thread(verified_image, data, expected)
+            receipt = self._upscale_receipts.read(job_id + ".json")
+            if receipt is None or receipt.get("expected") != expected:
+                raise ProviderError("Upscale receipt unavailable; reconcile without replay")
+            if receipt.get("output") is not None and receipt["output"] != verified:
+                raise ValueError("Upscale verified output changed")
+        except (ValueError, TimeoutError):
+            return self._invalid_upscale()
+        with AssetFiles(self.client.settings.output_dir, job_id) as files:
+            if files.size("000.png") is None:
+                files.write("000.png", data, replace=False)
+            fd = os.open("000.png", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=files.fd)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        self._upscale_receipts.write(job_id + ".json", {**receipt, "output": verified})
+        snapshot = self._normalize(execution_id, raw)
+        return JobSnapshot(
+            status=snapshot.status,
+            outputs=snapshot.outputs,
+            metadata={
+                **snapshot.metadata,
+                "result_validation": "passed",
+                "image_upscale": verified,
+            },
+        )
+
+    @staticmethod
+    def _invalid_upscale():
+        return JobSnapshot(
+            status="failed",
+            error={"code": "upscale_output_invalid"},
+            metadata={"provider_status": "completed", "result_validation": "failed"},
+        )
 
     def _release_inputs(self, execution_id, raw):
         if self.input_copies is not None:
@@ -304,6 +416,20 @@ class ComfyUIProvider:
         return self._owned_observation(raw)
 
     async def materialize(self, execution_id: str, output_id: str) -> bytes:
+        if execution_id in self._upscales:
+            job_id, expected = self._upscales[execution_id]
+            if expected is None or output_id != "000":
+                raise ProviderError("Unverified upscale output")
+            with AssetFiles(self.client.settings.output_dir, job_id, create=False) as files:
+                data = files.read("000.png", 64 * 1024**2)
+            receipt = self._upscale_receipts.read(job_id + ".json")
+            if (
+                data is None
+                or receipt is None
+                or verified_image(data, expected) != receipt.get("output")
+            ):
+                raise ProviderError("Upscale verified output changed or is unavailable")
+            return data
         try:
             output = self._outputs[(execution_id, output_id)]
         except KeyError:
@@ -321,6 +447,13 @@ class ComfyUIProvider:
     async def stream_output(self, execution_id: str, output_id: str):
         from contextlib import aclosing
 
+        if execution_id in self._upscales:
+            data = await self.materialize(execution_id, output_id)
+            from ..transfers import CHUNK_BYTES
+
+            for offset in range(0, len(data), CHUNK_BYTES):
+                yield data[offset : offset + CHUNK_BYTES]
+            return
         output = self._outputs.get((execution_id, output_id))
         if output is None:
             raise ProviderError("Unknown ComfyUI output; inspect before retrieval")
