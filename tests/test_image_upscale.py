@@ -320,6 +320,11 @@ def test_invalid_approval_settings(field, value):
         Settings(image_upscale_models={"upscale_model:model.pth": record})
 
 
+def test_blank_optional_approval_env_disables_slice(monkeypatch):
+    monkeypatch.setenv("FLAMORIS_IMAGE_UPSCALE_MODELS", "")
+    assert Settings.from_env().image_upscale_models == {}
+
+
 def test_custom_root_symlink_and_large_weight(upscale, tmp_path):
     settings, body, info = upscale
     name = body["graph"]["2"]["inputs"]["model_name"]

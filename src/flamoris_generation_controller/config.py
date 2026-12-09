@@ -164,7 +164,9 @@ class Settings(BaseModel):
         if "FLAMORIS_MODEL_DIRS" in os.environ:
             values["model_dirs"] = json.loads(os.environ["FLAMORIS_MODEL_DIRS"])
         if "FLAMORIS_IMAGE_UPSCALE_MODELS" in os.environ:
-            values["image_upscale_models"] = json.loads(os.environ["FLAMORIS_IMAGE_UPSCALE_MODELS"])
+            values["image_upscale_models"] = json.loads(
+                os.environ["FLAMORIS_IMAGE_UPSCALE_MODELS"] or "{}"
+            )
         values.update({key: value for key, value in overrides.items() if value is not None})
         return cls.model_validate(values)
 
