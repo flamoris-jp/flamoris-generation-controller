@@ -25,6 +25,7 @@ ModelKind = Literal[
     "diffusion_model",
     "text_encoder",
     "unet",
+    "upscale_model",
 ]
 MODEL_FOLDERS: dict[str, str] = {
     "checkpoint": "checkpoints",
@@ -37,7 +38,16 @@ MODEL_FOLDERS: dict[str, str] = {
     "diffusion_model": "diffusion_models",
     "text_encoder": "text_encoders",
     "unet": "unet",
+    "upscale_model": "upscale_models",
 }
+
+
+class UpscaleModelApproval(BaseModel):
+    """Operator-reviewed properties; never inferred by loading weights here."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    native_scale: Literal[4]
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class Settings(BaseModel):
@@ -59,6 +69,9 @@ class Settings(BaseModel):
     transfer_disk_bytes: int = Field(default=8 * 1024**3, ge=1, le=64 * 1024**3)
     targeted_interrupt: bool = False
     declared_comfy_nodes: list[str] = Field(default_factory=list, max_length=256)
+    image_upscale_models: dict[str, UpscaleModelApproval] = Field(
+        default_factory=dict, max_length=64
+    )
     irodori_config: Path | None = None
     irodori_url: HttpUrl | None = None
     irodori_model: str = Field(default="irodori-tts", min_length=1, max_length=128)
@@ -92,6 +105,18 @@ class Settings(BaseModel):
         "YUE2_OUTPUT_ROOT": "yue2_output_root",
         "SHEETSAGE2_CONFIG": "sheetsage2_config",
     }
+
+    @field_validator("image_upscale_models")
+    @classmethod
+    def upscale_approval_ids(cls, value):
+        from .models import model_name
+
+        for identity in value:
+            kind, separator, name = identity.partition(":")
+            if not separator or kind != "upscale_model":
+                raise ValueError("Upscale approval must reference an upscale_model catalog ID")
+            model_name(name)
+        return value
 
     @field_validator("irodori_url")
     @classmethod
@@ -138,6 +163,8 @@ class Settings(BaseModel):
             values["declared_comfy_nodes"] = json.loads(os.environ["FLAMORIS_DECLARED_COMFY_NODES"])
         if "FLAMORIS_MODEL_DIRS" in os.environ:
             values["model_dirs"] = json.loads(os.environ["FLAMORIS_MODEL_DIRS"])
+        if "FLAMORIS_IMAGE_UPSCALE_MODELS" in os.environ:
+            values["image_upscale_models"] = json.loads(os.environ["FLAMORIS_IMAGE_UPSCALE_MODELS"])
         values.update({key: value for key, value in overrides.items() if value is not None})
         return cls.model_validate(values)
 

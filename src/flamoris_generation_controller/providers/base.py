@@ -21,6 +21,10 @@ class ProviderError(RuntimeError):
     """A bounded provider failure safe to surface as an MCP tool error."""
 
 
+class OutputPayloadInvalid(ProviderError):
+    """A definite payload bound violation, distinct from a retrievable transport failure."""
+
+
 class SubmissionRejected(ProviderError, ValueError):
     """Definite rejection: no generation POST can have been accepted."""
 

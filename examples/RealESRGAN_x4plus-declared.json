@@ -1,0 +1,131 @@
+{
+  "name": "Real-ESRGAN x4plus — 単画像拡大",
+  "graph": {
+    "1": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "$source_image"
+      }
+    },
+    "2": {
+      "class_type": "UpscaleModelLoader",
+      "inputs": {
+        "model_name": "RealESRGAN_x4plus.pth"
+      }
+    },
+    "3": {
+      "class_type": "ImageUpscaleWithModel",
+      "inputs": {
+        "upscale_model": [
+          "2",
+          0
+        ],
+        "image": [
+          "1",
+          0
+        ]
+      }
+    },
+    "4": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "3",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1920,
+        "height": 1080,
+        "crop": "disabled"
+      }
+    },
+    "5": {
+      "class_type": "SaveImage",
+      "inputs": {
+        "images": [
+          "4",
+          0
+        ],
+        "filename_prefix": "flamoris"
+      }
+    }
+  },
+  "declaration": {
+    "version": 1,
+    "parameters": {
+      "source_image": {
+        "type": "string",
+        "role": "managed_input",
+        "label": "入力画像",
+        "required": true,
+        "targets": [
+          {
+            "node": "1",
+            "input": "image"
+          }
+        ]
+      },
+      "upscale_model": {
+        "type": "string",
+        "role": "model",
+        "model_kind": "upscale_model",
+        "label": "拡大モデル",
+        "required": false,
+        "default": "RealESRGAN_x4plus.pth",
+        "enum": [
+          "RealESRGAN_x4plus.pth"
+        ],
+        "targets": [
+          {
+            "node": "2",
+            "input": "model_name"
+          }
+        ]
+      },
+      "target_width": {
+        "type": "integer",
+        "role": "parameter",
+        "label": "出力幅",
+        "required": false,
+        "default": 1920,
+        "minimum": 64,
+        "maximum": 4096,
+        "targets": [
+          {
+            "node": "4",
+            "input": "width"
+          }
+        ]
+      },
+      "target_height": {
+        "type": "integer",
+        "role": "parameter",
+        "label": "出力高さ",
+        "required": false,
+        "default": 1080,
+        "minimum": 64,
+        "maximum": 4096,
+        "targets": [
+          {
+            "node": "4",
+            "input": "height"
+          }
+        ]
+      }
+    },
+    "constants": [
+      {
+        "node": "4",
+        "input": "upscale_method"
+      },
+      {
+        "node": "4",
+        "input": "crop"
+      }
+    ],
+    "output": {
+      "node": "5",
+      "prefix_input": "filename_prefix"
+    }
+  }
+}

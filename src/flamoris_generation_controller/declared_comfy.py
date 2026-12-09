@@ -351,6 +351,9 @@ def validate(graph, declaration, node_specs, allowed_nodes):
         from .video import validate_video
 
         validate_video(normalized, decl)
+    from .image_upscale import contract
+
+    contract(normalized, decl)
     return normalized, decl
 
 

@@ -1,3 +1,12 @@
+# 1.4.0 — bounded Real-ESRGAN image enlargement
+
+Adds the upscale_model catalog kind, reviewed weight hashes and a five-node
+single-image declared slice with bounded native intermediates and verified PNG
+results. Existing schema-10 recipes, metadata schema 3, shared admission and
+unknown/no-replay are retained. Verified output survives restart before retrieval.
+No automatic model installation, node permission change or GPU qualification.
+See docs/IMAGE_UPSCALE.md for matched rollout and separate visual acceptance.
+
 # flamoris-generation-controller 1.3.0
 
 Add an optional bounded silent MiniMax H3 I2V/FLF2V profile with declaration version 3, explicit 17k+5 frames at 24 FPS, one native sampling path and native VAEDecode. Preserve Wan definitions, shared job/input authority, verified MP4 delivery and unknown/no-replay. Operator-installed models, reviewed node policy and real GPU qualification remain separate. See [H3](../docs/MINIMAX_H3.md).

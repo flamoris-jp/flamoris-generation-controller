@@ -7,6 +7,7 @@ import httpx
 from .config import Settings
 from .models import model_name
 from .providers.base import (
+    OutputPayloadInvalid,
     ProviderError,
     SubmissionRejected,
     SubmissionUnknown,
@@ -314,10 +315,10 @@ class ComfyUIClient:
                 data = bytearray()
                 async for chunk in response.aiter_bytes():
                     if len(data) + len(chunk) > MAX_OUTPUT_BYTES:
-                        raise ProviderError("Output exceeds the 64 MiB download limit")
+                        raise OutputPayloadInvalid("Output exceeds the 64 MiB download limit")
                     data.extend(chunk)
                 if not data:
-                    raise ProviderError("ComfyUI returned an empty output")
+                    raise OutputPayloadInvalid("ComfyUI returned an empty output")
                 return bytes(data)
         except httpx.HTTPStatusError as exc:
             raise ProviderError(

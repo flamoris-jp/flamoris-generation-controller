@@ -1,5 +1,10 @@
 # FLAMORIS Generation Controller
 
+Controller 1.4.0 adds [bounded Real-ESRGAN single-image enlargement](docs/IMAGE_UPSCALE.md)
+through the existing declared image contract and ordinary `upscale_model` catalog.
+Operator node/weight approval and shared managed inputs are required. Source
+support is separate from installed registration, GPU execution and visual quality.
+
 Controller #26 adds [declarative image ComfyWorkFlow registration](docs/DECLARED_COMFY.md) with installed-node validation and descriptor-driven Studio Image controls. Prepared source target: Controller / Generation MCP / Studio 1.1.0 plus the matched Hub catalog; live acceptance remains pending.
 
 [Wan video declarations](docs/VIDEO.md) add a `video.generate` source path with separate I2V/FLF2V contracts and verified bounded MP4 transfer. Production AnimeGen graph registration, deployment and GPU acceptance are pending.
