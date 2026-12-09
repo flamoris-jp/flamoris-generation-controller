@@ -1,5 +1,16 @@
 # Contributor and AI-agent instructions
 
+## Public documentation boundary
+
+Keep public documentation limited to portable specifications, implementation,
+source review and CI evidence. Environment-specific installed versions, hosts,
+paths, network/binding/account settings, actual JOB/media receipts, runtime logs,
+backups and operational acceptance belong in deployment-owned private records.
+Do not copy those facts into public PROGRESS, README, Issues or PR descriptions,
+even when described as historical. Generic examples, upstream contract revisions
+and synthetic test fixtures are allowed when clearly identified as such.
+
+
 ## 2026-10-29 MiniMax H3
 
 The user requests an H3 comparison and matching Studio integration after supplied
