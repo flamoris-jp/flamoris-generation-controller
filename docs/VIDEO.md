@@ -153,7 +153,8 @@ completion, image fidelity, motion quality and resource capacity are different
 assessments. Source/CI does not certify any installed host or production graph.
 
 Record actual host/runtime versions, launch flags, model/LoRA hashes, input
-material, private paths, credentials, JOB/result IDs and visual/resource results
+material, private paths, credential roles (never secret values), JOB/result IDs
+and visual/resource results
 in private operating records. Public documentation carries the contract and
 reproducible synthetic tests, not environment-specific execution plans.
 
