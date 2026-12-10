@@ -299,6 +299,10 @@ class IrodoriProvider:
         ]
         if p.seconds is not None:
             argv += ["--seconds", str(p.seconds)]
+        for key in ("cfg_scale_speaker", "speaker_kv_scale"):
+            value = getattr(p, key)
+            if value is not None:
+                argv += ["--" + key.replace("_", "-"), str(value)]
         if p.caption:
             argv.append("--caption=" + p.caption)
         return argv

@@ -160,6 +160,11 @@ class IrodoriHTTPProvider:
                 **({"seconds": p.seconds} if p.seconds is not None else {}),
                 "num_steps": p.steps,
                 "seed": p.seed,
+                **{
+                    key: getattr(p, key)
+                    for key in ("cfg_scale_speaker", "speaker_kv_scale")
+                    if getattr(p, key) is not None
+                },
                 "num_candidates": 1,
                 "decode_mode": "sequential",
                 "chunking_enabled": False,

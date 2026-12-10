@@ -120,3 +120,22 @@ Descriptors retain a numeric control with nullable=true and a null default.
 Studio must use the matched automatic-duration contract before this Controller
 is deployed; older strict Studio speech descriptors do not match the new form.
 No new external MCP tool, job authority, provider retry or model activation is added.
+
+## Optional speaker guidance (1.4.1)
+
+Both schema-4 and schema-9 recipes accept optional `cfg_scale_speaker` (0–10)
+and `speaker_kv_scale` (greater than 0, at most 10). Only finite JSON numbers are
+accepted; booleans and numeric strings are rejected. These are application
+bounds. Null or omitted values are excluded from serialized recipes/build echoes
+and from provider options, preserving defaults and the original scalar shape.
+Explicit zero Speaker CFG remains zero. HTTP places values in the `irodori`
+object under those exact keys; the pinned CLI uses `--cfg-scale-speaker` and
+`--speaker-kv-scale`. Saved recipes retain explicit values across reload.
+
+The descriptor adds the two nullable optional numeric controls without changing
+recipe/profile IDs or the reviewed server revision: that revision already accepts
+both keys. Deploy matched Studio 1.3.3 for extended discovery; old Studio's exact
+catalog check will reject the extended descriptor. New Studio supports original
+descriptors with blank overrides. No new MCP tools or job authority are added.
+The reviewed runtime ignores speaker controls without reference audio; source
+contract tests do not attest audible changes or reference similarity.

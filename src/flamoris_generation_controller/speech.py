@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 SPEECH_TEMPLATE = "speech-no-reference"
 SPEECH_PROVIDER = "irodori"
@@ -12,6 +12,7 @@ IRODORI_SERVER_CONTRACT_REVISION = "61012c760f22f7b4a6c21c5c5f8f9e148120b6f9"
 
 
 SPEECH_REFERENCE_TEMPLATE = "speech-reference"
+SPEAKER_CONTROLS = ("cfg_scale_speaker", "speaker_kv_scale")
 
 
 def speech_profile(http=False, reference=False):
@@ -46,6 +47,21 @@ class SpeechParameters(BaseModel):
     seconds: float | None = Field(default=None, ge=0.5, le=30, allow_inf_nan=False, strict=True)
     steps: int = Field(default=40, ge=1, le=80, strict=True)
     seed: int = Field(default=0, ge=0, le=2**53 - 1, strict=True)
+    cfg_scale_speaker: float | None = Field(
+        default=None, ge=0, le=10, allow_inf_nan=False, strict=True
+    )
+    speaker_kv_scale: float | None = Field(
+        default=None, gt=0, le=10, allow_inf_nan=False, strict=True
+    )
+
+    @model_serializer(mode="wrap")
+    def omit_default_speaker_controls(self, handler):
+        # Retain the original wire shape when no override is requested.
+        data = handler(self)
+        for key in SPEAKER_CONTROLS:
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
 
     @field_validator("text", "caption")
     @classmethod
@@ -102,7 +118,7 @@ def speech_descriptor(http=False):
     properties = SpeechParameters.model_json_schema()["properties"]
     parameters = {}
     for name, schema in properties.items():
-        if name == "seconds":
+        if name == "seconds" or name in SPEAKER_CONTROLS:
             # Keep numeric controls discoverable while explicitly advertising
             # omission/null as automatic duration, rather than another default.
             schema = {
@@ -112,11 +128,13 @@ def speech_descriptor(http=False):
         spec = {
             key: value
             for key, value in schema.items()
-            if key in {"type", "default", "minimum", "maximum"}
+            if key in {"type", "default", "minimum", "maximum", "exclusiveMinimum"}
         }
         for source, target in (("minLength", "min_length"), ("maxLength", "max_length")):
             if source in schema:
                 spec[target] = schema[source]
+        if "exclusiveMinimum" in spec:
+            spec["exclusive_minimum"] = spec.pop("exclusiveMinimum")
         if name in {"text", "caption"}:
             spec["max_bytes"] = 2048
         parameters[name] = {**spec, "role": name, "required": "default" not in schema}
@@ -124,6 +142,11 @@ def speech_descriptor(http=False):
             parameters[name].update(
                 nullable=True,
                 description="Omit or use null for auto duration; set a number for fixed length.",
+            )
+        elif name in SPEAKER_CONTROLS:
+            parameters[name].update(
+                nullable=True,
+                description="Omit or use null to keep the Irodori default.",
             )
     return {
         "id": SPEECH_TEMPLATE,
