@@ -1,3 +1,9 @@
+# Speech speaker guidance — 2026-12-10
+
+Optional Speech speaker guidance overrides. Recipes accept finite Speaker CFG (`cfg_scale_speaker`, 0–10) and KV Scale (`speaker_kv_scale`, greater than 0 and at most 10). Both the resident HTTP and pinned CLI adapters forward explicit values. Omitted/null values retain the prior wire shape and provider defaults. Existing recipes, references and unknown/no-replay behavior are preserved.
+
+Tracking: [Studio #111](https://github.com/flamoris-jp/flamoris-studio/issues/111). Source/PR preparation only; publication and live acceptance remain separate.
+
 # Generation Controller source progress
 
 This page records implementation and source/CI checkpoints. Environment-specific
