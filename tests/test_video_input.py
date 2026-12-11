@@ -59,13 +59,13 @@ async def test_managed_video_upload_and_image_role_rejection(settings):
             },
             context=context,
         )
-        result = await controller.invoke("inputs.upload.finish", {"upload_id": key}, context=context)
+        result = await controller.invoke(
+            "inputs.upload.finish", {"upload_id": key}, context=context
+        )
         assert result["mime_type"] == "video/mp4"
         assert result["media_kind"] == "video"
         assert result["sha256"] == digest
-        assert result == await controller.invoke(
-            "inputs.get", {"input_id": key}, context=context
-        )
+        assert result == await controller.invoke("inputs.get", {"input_id": key}, context=context)
         # Staging keeps its original type-specific checks. Use a synthetic reservation.
         controller.jobs._active_job_id = "b" * 32
         try:

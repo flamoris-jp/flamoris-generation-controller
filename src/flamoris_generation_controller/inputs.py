@@ -282,7 +282,10 @@ class ManagedInputs:
                             from .video_input import validate_video_input
 
                             data = os.pread(fd, total + 1, 0)
-                            if len(data) != total or hashlib.sha256(data).hexdigest() != source["sha256"]:
+                            if (
+                                len(data) != total
+                                or hashlib.sha256(data).hexdigest() != source["sha256"]
+                            ):
                                 raise ValueError("Video snapshot content changed")
                             # Retain the creation lock until the bounded decoder exits.
                             from .input_uploads import decode_with_fence
