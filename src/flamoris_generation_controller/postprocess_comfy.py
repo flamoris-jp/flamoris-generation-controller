@@ -101,7 +101,9 @@ def descriptor(template):
         "provider_id": "comfyui",
         "capability_id": CAPABILITY,
         "parameters": params,
-        "input_roles": [{"parameter": "source_video", "role": "source_video", "media_kind": "video"}],
+        "input_roles": [
+            {"parameter": "source_video", "role": "source_video", "media_kind": "video"}
+        ],
         "output_roles": [{"port": "video", "role": "video_clip", "media_kind": "video"}],
         "postprocess": {"profile": PROFILES[template]},
         "qualification": "configured-comfy-contract",
@@ -117,7 +119,8 @@ def clip_from(data):
 def target_clip(recipe, source):
     if isinstance(recipe, RifeRecipe):
         plan = rife_plan(source)
-        if plan.padded_width * plan.padded_height * source.frames > MAX_BATCH_PIXELS + 1920 * 64 * 96:
+        padded_pixels = plan.padded_width * plan.padded_height * source.frames
+        if padded_pixels > MAX_BATCH_PIXELS + 1920 * 64 * 96:
             raise ValueError("RIFE batch pixel budget exceeded")
         output = plan.output
     else:
@@ -201,8 +204,12 @@ def build_prompt(recipe, job_id, source, output):
                     torch_compile=False,
                     batch_size=1,
                 ),
-                "4": node("ImageCrop", image=["3", 0], width=source.width, height=source.height, x=0, y=0),
-                "5": node("ImageFromBatch", image=["4", 0], batch_index=2 * source.frames - 2, length=1),
+                "4": node(
+                    "ImageCrop", image=["3", 0], width=source.width, height=source.height, x=0, y=0
+                ),
+                "5": node(
+                    "ImageFromBatch", image=["4", 0], batch_index=2 * source.frames - 2, length=1
+                ),
                 "6": node("ImageBatch", image1=["4", 0], image2=["5", 0]),
             }
         )
@@ -251,7 +258,11 @@ def build_prompt(recipe, job_id, source, output):
         frames = ["5", 0]
     graph["8"] = node("CreateVideo", images=frames, fps=output.fps)
     graph["9"] = node(
-        "SaveVideo", video=["8", 0], filename_prefix="flamoris/" + job_id, format="mp4", codec="h264"
+        "SaveVideo",
+        video=["8", 0],
+        filename_prefix="flamoris/" + job_id,
+        format="mp4",
+        codec="h264",
     )
     return graph
 

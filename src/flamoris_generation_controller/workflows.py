@@ -571,7 +571,9 @@ class WorkflowStore:
             descriptors.append(music_descriptor())
         if self.transcription_enabled:
             descriptors.append(transcription_descriptor())
-        descriptors.extend(postprocess_descriptor(template) for template in self.postprocess_templates)
+        descriptors.extend(
+            postprocess_descriptor(template) for template in self.postprocess_templates
+        )
         saved = []
         for path in sorted(self.directory.glob("*.json")):
             if re.fullmatch(r"[0-9a-f]{32}", path.stem) and not path.is_symlink():

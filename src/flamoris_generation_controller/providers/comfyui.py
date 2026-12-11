@@ -281,7 +281,9 @@ class ComfyUIProvider:
                 except (OSError, ValueError):
                     logger.warning("Rejected postprocess copy requires reconciliation")
                 if isinstance(exc, Exception):
-                    raise SubmissionRejected("Postprocess input or node validation rejected") from None
+                    raise SubmissionRejected(
+                        "Postprocess input or node validation rejected"
+                    ) from None
             raise
 
     def _post_receipt(self, execution_id):

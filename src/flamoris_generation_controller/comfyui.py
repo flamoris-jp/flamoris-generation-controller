@@ -276,7 +276,9 @@ class ComfyUIClient:
                         and node_id == "1"
                         and image.get("type") == "input"
                         and image.get("subfolder") == "flamoris-inputs"
-                        and re.fullmatch(re.escape(input_preview_job) + r"-[a-f0-9]{32}\.mp4", filename)
+                        and re.fullmatch(
+                            re.escape(input_preview_job) + r"-[a-f0-9]{32}\.mp4", filename
+                        )
                     ):
                         continue
                     if "/" in filename or image.get("type") != "output":
