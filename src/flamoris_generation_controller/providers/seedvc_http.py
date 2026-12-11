@@ -381,6 +381,14 @@ class SeedVCHTTPProvider:
         except (ValueError, OSError, KeyError) as exc:
             raise ProviderError("SeedVC output unavailable") from exc
 
+    async def stream_output(self, execution_id, output_id):
+        from ..transfers import CHUNK_BYTES
+
+        data = await self.materialize(execution_id, output_id)
+        for offset in range(0, len(data), CHUNK_BYTES):
+            yield data[offset : offset + CHUNK_BYTES]
+            await asyncio.sleep(0)
+
     async def close(self):
         # The separately managed service retains its own job and deadline. A
         # controller restart is observation, never a second POST or global stop.
