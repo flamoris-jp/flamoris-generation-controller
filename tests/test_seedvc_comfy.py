@@ -58,9 +58,7 @@ def flac(rate=44100):
     with av.open(buffer, mode="w", format="flac") as container:
         stream = container.add_stream("flac", rate=rate, layout="mono")
         for offset in range(0, rate * 2, 1024):
-            frame = av.AudioFrame(
-                format="s16", layout="mono", samples=min(1024, rate * 2 - offset)
-            )
+            frame = av.AudioFrame(format="s16", layout="mono", samples=min(1024, rate * 2 - offset))
             frame.sample_rate = rate
             frame.pts = offset
             frame.time_base = Fraction(1, rate)

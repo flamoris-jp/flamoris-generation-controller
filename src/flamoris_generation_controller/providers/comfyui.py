@@ -557,9 +557,8 @@ class ComfyUIProvider:
                 raise ProviderError("Unknown SeedVC output")
             with AssetFiles(self.client.settings.output_dir, job_id, create=False) as files:
                 data = files.read("000.wav", MAX_OUTPUT_BYTES)
-            if (
-                data is None
-                or hashlib.sha256(data).hexdigest() != receipt.get("output", {}).get("sha256")
+            if data is None or hashlib.sha256(data).hexdigest() != receipt.get("output", {}).get(
+                "sha256"
             ):
                 raise ProviderError("Verified SeedVC output unavailable")
             return data
