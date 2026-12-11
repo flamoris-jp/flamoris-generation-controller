@@ -83,7 +83,12 @@ class GenerationController:
                 )
             )
             if {"LoadImage", "CreateVideo", "SaveVideo"} <= set(settings.declared_comfy_nodes) and (
-                {"WanImageToVideo", "WanFirstLastFrameToVideo", "MiniMaxH3ImageToVideo"}
+                {
+                    "WanImageToVideo",
+                    "WanFirstLastFrameToVideo",
+                    "MiniMaxH3ImageToVideo",
+                    "LTXVImgToVideo",
+                }
                 & set(settings.declared_comfy_nodes)
             ):
                 capabilities.register(
