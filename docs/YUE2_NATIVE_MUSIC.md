@@ -105,3 +105,7 @@ short real jobs for all five families, inspect hashes/geometry/frame rate/audio
 preservation, listen/view quality, and exercise Studio inputs/Assets reuse and
 cross-account denial. Software CI is not real GPU or browser acceptance. Merging,
 releasing and production configuration changes require their separate instruction.
+
+Source validation receipt: 705 Controller tests pass, including the five-family
+admission matrix and bounded native music output/recovery tests. Ruff lint/format
+and source/package builds pass. This is synthetic source evidence only.
