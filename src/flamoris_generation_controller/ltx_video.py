@@ -14,10 +14,23 @@ def validate_ltx_video(graph, decl):
 
     classes = [n["class_type"] for n in graph.values()]
     allowed = {
-        "CheckpointLoaderSimple", "UNETLoader", "CLIPLoader", "VAELoader",
-        "CLIPTextEncode", "LoadImage", "LTXVImgToVideo", "LTXVConditioning",
-        "ModelSamplingLTXV", "RandomNoise", "CFGGuider", "KSamplerSelect",
-        "ManualSigmas", "SamplerCustomAdvanced", "VAEDecode", "CreateVideo", "SaveVideo",
+        "CheckpointLoaderSimple",
+        "UNETLoader",
+        "CLIPLoader",
+        "VAELoader",
+        "CLIPTextEncode",
+        "LoadImage",
+        "LTXVImgToVideo",
+        "LTXVConditioning",
+        "ModelSamplingLTXV",
+        "RandomNoise",
+        "CFGGuider",
+        "KSamplerSelect",
+        "ManualSigmas",
+        "SamplerCustomAdvanced",
+        "VAEDecode",
+        "CreateVideo",
+        "SaveVideo",
     }
     if set(classes) - allowed or any(
         classes.count(cls) > (2 if cls == "CLIPTextEncode" else 1) for cls in set(classes)
@@ -64,7 +77,10 @@ def validate_ltx_video(graph, decl):
     bindings("frames", {(cond_id, "length")}, 9, 161)
     bindings("fps", {(creator_id, "fps"), (rate_id, "frame_rate")}, 1, 32)
     width, height, frames, fps = (
-        cond.get("width"), cond.get("height"), cond.get("length"), creator.get("fps")
+        cond.get("width"),
+        cond.get("height"),
+        cond.get("length"),
+        creator.get("fps"),
     )
     if (
         any(type(v) is not int for v in (width, height, frames, fps))
@@ -123,6 +139,6 @@ def validate_ltx_video(graph, decl):
     if not (
         values[0] == 1
         and values[-1] == 0
-        and all(0 <= b < a <= 1 for a, b in zip(values, values[1:]))
+        and all(0 <= b < a <= 1 for a, b in zip(values[:-1], values[1:], strict=True))
     ):
         raise ValueError("LTX sigma schedule must strictly decrease from 1 to 0")
