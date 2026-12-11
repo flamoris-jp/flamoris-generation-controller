@@ -100,3 +100,11 @@ def test_expanded_duration_is_explicit_not_silently_clamped():
     )
     stages = request.node_parameters(**{**POLICY, "max_duration": 360})
     assert stages["semantic"]["max_duration"] == 360
+
+
+@pytest.mark.parametrize(
+    "limits", [{"max_duration": True}, {"max_steps": True}, {"max_steps": 32.5}]
+)
+def test_operator_limits_are_not_coerced(limits):
+    with pytest.raises(ValueError):
+        NativeYuE2Parameters(style="folk").node_parameters(**{**POLICY, **limits})

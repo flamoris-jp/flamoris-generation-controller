@@ -4,9 +4,12 @@ Not a registered recipe or execution authority. Installed graph/node/model
 qualification and operator limits must be applied before exposing this profile.
 """
 
+import math
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .music_score import validate_abc_text
 
 MAX_SEED = 2**53 - 1  # Exact browser/JSON integer range.
 
@@ -73,8 +76,7 @@ class NativeYuE2Parameters(_Parameters):
     @model_validator(mode="after")
     def score_consistency(self):
         if self.score_source == "provided":
-            if not self.abc.strip():
-                raise ValueError("Provided score requires non-empty ABC")
+            validate_abc_text(self.abc)
         elif self.abc:
             raise ValueError("ABC is only accepted for a provided score")
         return self
@@ -92,7 +94,13 @@ class NativeYuE2Parameters(_Parameters):
         The caller must supply qualified operator limits/catalogs, not client values.
         Reject rather than silently truncate. Generated ABC is a fixed graph link.
         """
-        if not 0.04 <= max_duration <= 900 or not 1 <= max_steps <= 10000:
+        if (
+            type(max_duration) not in {int, float}
+            or not math.isfinite(max_duration)
+            or not 0.04 <= max_duration <= 900
+            or type(max_steps) is not int
+            or not 1 <= max_steps <= 10000
+        ):
             raise ValueError("Invalid operator music limits")
         if self.semantic.max_duration > max_duration or self.acoustic.steps > max_steps:
             raise ValueError("Music request exceeds operator limits")
