@@ -1,5 +1,6 @@
 """The only module that knows ComfyUI HTTP routes and response shapes."""
 
+import re
 from urllib.parse import quote
 
 import httpx
@@ -230,20 +231,20 @@ class ComfyUIClient:
                 "submission_unknown: provider returned an invalid prompt ID"
             ) from None
 
-    async def inspect(self, prompt_id: str) -> dict:
+    async def inspect(self, prompt_id: str, *, input_preview_job=None) -> dict:
         running, pending = await self.queue()
         # Read history after queue so a job completing between reads is seen as completed.
         data = await self._request("GET", "history/" + quote(prompt_id, safe=""))
         item = data.get(prompt_id)
         if item is not None:
-            return self._history(item)
+            return self._history(item, input_preview_job=input_preview_job)
         status = (
             "running" if prompt_id in running else "queued" if prompt_id in pending else "unknown"
         )
         return {"status": status, "error": None, "outputs": []}
 
     @staticmethod
-    def _history(item: dict) -> dict:
+    def _history(item: dict, *, input_preview_job=None) -> dict:
         try:
             status = item["status"]
             messages = status.get("messages", [])
@@ -268,8 +269,18 @@ class ComfyUIClient:
             for node_id, node in item.get("outputs", {}).items():
                 if not isinstance(node_id, str) or not isinstance(node, dict):
                     raise ValueError
-                for image in node.get("images", []):
+                for image in [*node.get("images", []), *node.get("audio", [])]:
                     filename = model_name(image["filename"])
+                    if (
+                        input_preview_job is not None
+                        and node_id == "1"
+                        and image.get("type") == "input"
+                        and image.get("subfolder") == "flamoris-inputs"
+                        and re.fullmatch(
+                            re.escape(input_preview_job) + r"-[a-f0-9]{32}\.mp4", filename
+                        )
+                    ):
+                        continue
                     if "/" in filename or image.get("type") != "output":
                         raise ValueError
                     subfolder = image.get("subfolder", "")
@@ -289,11 +300,11 @@ class ComfyUIClient:
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):
             raise ProviderError("ComfyUI returned invalid execution history") from None
 
-    async def cancel(self, prompt_id: str) -> dict:
-        snapshot = await self.inspect(prompt_id)
+    async def cancel(self, prompt_id: str, *, input_preview_job=None) -> dict:
+        snapshot = await self.inspect(prompt_id, input_preview_job=input_preview_job)
         if snapshot["status"] == "queued":
             await self._request("POST", "queue", json={"delete": [prompt_id]})
-            snapshot = await self.inspect(prompt_id)
+            snapshot = await self.inspect(prompt_id, input_preview_job=input_preview_job)
             # Queue deletion does not acknowledge which prompt was removed. Absence
             # can also follow a dispatch race, history loss or another owner action.
             # Only terminal history proves an execution outcome.
