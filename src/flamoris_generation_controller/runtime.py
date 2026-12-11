@@ -25,6 +25,7 @@ from .providers.irodori import IrodoriConfig, IrodoriProvider
 from .providers.irodori_http import IrodoriHTTPProvider
 from .providers.sheetsage2 import SheetSage2Config, SheetSage2Provider
 from .providers.yue2 import Yue2Config, Yue2Provider
+from .providers.yue2_native import NativeMusicProvider
 from .retention import RetentionStore
 from .seedvc import REQUIRED_NODES, SEEDVC_CAPABILITY, SEEDVC_PROVIDER, SEEDVC_TEMPLATE
 from .speech import (
@@ -40,6 +41,10 @@ from .transcription import (
 )
 from .transfers import AssetTransfers
 from .workflows import WorkflowStore
+from .yue2_native import NODES as NATIVE_MUSIC_NODES
+from .yue2_native import PROVIDER as NATIVE_MUSIC_PROVIDER
+from .yue2_native import TEMPLATES as NATIVE_MUSIC_TEMPLATES
+from .yue2_native import NativeMusicConfig
 
 
 class GenerationController:
@@ -55,6 +60,15 @@ class GenerationController:
         self._close_task: asyncio.Task[None] | None = None
         try:
             catalog = ModelCatalog(settings)
+            native_music_config = (
+                NativeMusicConfig.read(settings.yue2_comfy_config)
+                if settings.yue2_comfy_config is not None
+                else None
+            )
+            if native_music_config is not None and not NATIVE_MUSIC_NODES <= set(
+                settings.declared_comfy_nodes
+            ):
+                raise ValueError("Native Music requires explicit node approval")
             postprocess_templates = enabled_templates(settings)
             seedvc_enabled = bool(
                 settings.seedvc_comfy_manifest
@@ -67,6 +81,7 @@ class GenerationController:
                 or settings.irodori_url is not None,
                 speech_http=settings.irodori_url is not None,
                 music_enabled=settings.yue2_config is not None,
+                native_music_config=native_music_config,
                 transcription_enabled=settings.sheetsage2_config is not None,
                 postprocess_templates=postprocess_templates,
                 seedvc_enabled=seedvc_enabled,
@@ -150,6 +165,19 @@ class GenerationController:
                         workflow_templates=(MUSIC_TEMPLATE,),
                     )
                 )
+            if native_music_config is not None:
+                providers.register(NativeMusicProvider(client, catalog, native_music_config))
+                for template, operation in zip(
+                    NATIVE_MUSIC_TEMPLATES, ("music.compose", "music.native.generate"), strict=True
+                ):
+                    capabilities.register(
+                        Capability(
+                            capability_id=operation,
+                            provider_id=NATIVE_MUSIC_PROVIDER,
+                            runtime_id="comfyui",
+                            workflow_templates=(template,),
+                        )
+                    )
             sheetsage2 = None
             if settings.sheetsage2_config is not None:
                 sheetsage2 = SheetSage2Provider(

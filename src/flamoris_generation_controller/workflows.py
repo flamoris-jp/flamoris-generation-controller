@@ -54,6 +54,9 @@ from .transcription import (
     transcription_descriptor,
     transcription_profile,
 )
+from .yue2_native import PROVIDER as NATIVE_MUSIC_PROVIDER
+from .yue2_native import TEMPLATES as NATIVE_MUSIC_TEMPLATES
+from .yue2_native import NativeMusicRecipe, native_music_descriptor
 
 Template = Literal["text-to-image", "text-to-image-lora"]
 MAX_RECIPE_BYTES = 256 * 1024
@@ -186,8 +189,16 @@ AnyRecipe = (
     | RifeRecipe
     | SeedVRRecipe
     | SeedVCRecipe
+    | NativeMusicRecipe
 )
-NATIVE_RECIPES = (SpeechRecipe, MusicRecipe, TranscriptionRecipe, SeedVCRecipe, *POST_RECIPES)
+NATIVE_RECIPES = (
+    NativeMusicRecipe,
+    SpeechRecipe,
+    MusicRecipe,
+    TranscriptionRecipe,
+    SeedVCRecipe,
+    *POST_RECIPES,
+)
 
 
 def builtin_descriptors() -> list[dict]:
@@ -367,6 +378,7 @@ class WorkflowStore:
         *,
         speech_enabled=False,
         speech_http=False,
+        native_music_config=None,
         music_enabled=False,
         transcription_enabled=False,
         postprocess_templates=(),
@@ -378,6 +390,7 @@ class WorkflowStore:
         self._recipes: dict[str, AnyRecipe] = {}
         self.speech_enabled = speech_enabled
         self.speech_http = speech_http
+        self.native_music_config = native_music_config
         self.music_enabled = music_enabled
         self.transcription_enabled = transcription_enabled
         self.postprocess_templates = tuple(postprocess_templates)
@@ -424,7 +437,22 @@ class WorkflowStore:
             SEED_TEMPLATE: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
             SEEDVC_TEMPLATE: (self.seedvc_enabled, SeedVCRecipe),
         }
-        if registered:
+        if template in NATIVE_MUSIC_TEMPLATES:
+            if self.native_music_config is None:
+                raise ValueError("Native Music recipe is disabled")
+            recipe = NativeMusicRecipe(
+                template=template,
+                profile_digest=self.native_music_config.digest,
+                parameters=parameters,
+            )
+            if template == "music-compose" and recipe.parameters.score_source != "generate":
+                raise ValueError("Composition requires generated score mode")
+            if template != "music-compose":
+                recipe.parameters.node_parameters(
+                    **self.native_music_config.policy.parameter_limits()
+                )
+            prompt = None
+        elif registered:
             recipe = self.definitions.build(template, parameters)
             prompt = self.prompt(recipe)
         elif template in native:
@@ -486,6 +514,10 @@ class WorkflowStore:
         schema = data.get("schema_version", 1)
         if type(schema) is not int:
             raise ValueError("Invalid recipe schema")
+        if schema == 15:
+            recipe = NativeMusicRecipe.model_validate(data)
+            self._require_supported_recipe(recipe)
+            return recipe
         if schema in (2, 3):
             raise RetiredRecipeError("Custom ComfyWorkFlow recipe execution is retired")
         if schema == 11:
@@ -514,6 +546,13 @@ class WorkflowStore:
 
     def _require_supported_recipe(self, recipe: AnyRecipe) -> None:
         """Recheck enabled native routes without mutable provider graph authority."""
+        if isinstance(recipe, NativeMusicRecipe):
+            if (
+                self.native_music_config is None
+                or recipe.profile_digest != self.native_music_config.digest
+            ):
+                raise ValueError("Native Music profile changed or disabled")
+            return
         if isinstance(recipe, NATIVE_RECIPES):
             enabled = {
                 SpeechRecipe: self.speech_enabled,
@@ -552,6 +591,8 @@ class WorkflowStore:
 
     def routing(self, recipe: AnyRecipe) -> tuple[str, str]:
         self._require_supported_recipe(recipe)
+        if isinstance(recipe, NativeMusicRecipe):
+            return NATIVE_MUSIC_PROVIDER, recipe.operation
         if isinstance(recipe, NATIVE_RECIPES):
             return {
                 SpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
@@ -581,6 +622,10 @@ class WorkflowStore:
             if self.speech_http:
                 descriptors.append(reference_speech_descriptor())
             descriptors.append(speech_descriptor(self.speech_http))
+        if self.native_music_config is not None:
+            descriptors.extend(
+                native_music_descriptor(self.native_music_config, t) for t in NATIVE_MUSIC_TEMPLATES
+            )
         if self.music_enabled:
             descriptors.append(music_descriptor())
         if self.transcription_enabled:

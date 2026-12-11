@@ -77,6 +77,7 @@ class Settings(BaseModel):
     irodori_model: str = Field(default="irodori-tts", min_length=1, max_length=128)
     irodori_token: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
     irodori_timeout: float = Field(default=900, ge=5, le=1800, allow_inf_nan=False)
+    yue2_comfy_config: Path | None = None
     yue2_config: Path | None = None
     yue2_output_root: Path | None = None
     sheetsage2_config: Path | None = None
@@ -105,6 +106,7 @@ class Settings(BaseModel):
         "IRODORI_TOKEN": "irodori_token",
         "IRODORI_TIMEOUT": "irodori_timeout",
         "YUE2_CONFIG": "yue2_config",
+        "YUE2_COMFY_CONFIG": "yue2_comfy_config",
         "YUE2_OUTPUT_ROOT": "yue2_output_root",
         "SHEETSAGE2_CONFIG": "sheetsage2_config",
         "RIFE_COMFY_MANIFEST": "rife_comfy_manifest",
