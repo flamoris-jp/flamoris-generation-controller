@@ -19,6 +19,22 @@ from .music import (
     music_descriptor,
     music_profile,
 )
+from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
+from .postprocess_comfy import (
+    POST_RECIPES,
+    RIFE_TEMPLATE,
+    SEED_TEMPLATE,
+    RifeRecipe,
+    SeedVRRecipe,
+)
+from .postprocess_comfy import descriptor as postprocess_descriptor
+from .seedvc import (
+    SEEDVC_CAPABILITY,
+    SEEDVC_PROVIDER,
+    SEEDVC_TEMPLATE,
+    SeedVCRecipe,
+    seedvc_descriptor,
+)
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
@@ -38,6 +54,9 @@ from .transcription import (
     transcription_descriptor,
     transcription_profile,
 )
+from .yue2_native import PROVIDER as NATIVE_MUSIC_PROVIDER
+from .yue2_native import TEMPLATES as NATIVE_MUSIC_TEMPLATES
+from .yue2_native import NativeMusicRecipe, native_music_descriptor
 
 Template = Literal["text-to-image", "text-to-image-lora"]
 MAX_RECIPE_BYTES = 256 * 1024
@@ -167,8 +186,19 @@ AnyRecipe = (
     | SpeechRecipe
     | MusicRecipe
     | TranscriptionRecipe
+    | RifeRecipe
+    | SeedVRRecipe
+    | SeedVCRecipe
+    | NativeMusicRecipe
 )
-NATIVE_RECIPES = (SpeechRecipe, MusicRecipe, TranscriptionRecipe)
+NATIVE_RECIPES = (
+    NativeMusicRecipe,
+    SpeechRecipe,
+    MusicRecipe,
+    TranscriptionRecipe,
+    SeedVCRecipe,
+    *POST_RECIPES,
+)
 
 
 def builtin_descriptors() -> list[dict]:
@@ -348,8 +378,11 @@ class WorkflowStore:
         *,
         speech_enabled=False,
         speech_http=False,
+        native_music_config=None,
         music_enabled=False,
         transcription_enabled=False,
+        postprocess_templates=(),
+        seedvc_enabled=False,
         declared_comfy_nodes=(),
     ):
         self.catalog = catalog
@@ -357,8 +390,11 @@ class WorkflowStore:
         self._recipes: dict[str, AnyRecipe] = {}
         self.speech_enabled = speech_enabled
         self.speech_http = speech_http
+        self.native_music_config = native_music_config
         self.music_enabled = music_enabled
         self.transcription_enabled = transcription_enabled
+        self.postprocess_templates = tuple(postprocess_templates)
+        self.seedvc_enabled = seedvc_enabled
         from .registered_comfy import ComfyDefinitions
 
         self.definitions = ComfyDefinitions(
@@ -397,8 +433,26 @@ class WorkflowStore:
             ),
             MUSIC_TEMPLATE: (self.music_enabled, MusicRecipe),
             TRANSCRIPTION_TEMPLATE: (self.transcription_enabled, TranscriptionRecipe),
+            RIFE_TEMPLATE: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
+            SEED_TEMPLATE: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
+            SEEDVC_TEMPLATE: (self.seedvc_enabled, SeedVCRecipe),
         }
-        if registered:
+        if template in NATIVE_MUSIC_TEMPLATES:
+            if self.native_music_config is None:
+                raise ValueError("Native Music recipe is disabled")
+            recipe = NativeMusicRecipe(
+                template=template,
+                profile_digest=self.native_music_config.digest,
+                parameters=parameters,
+            )
+            if template == "music-compose" and recipe.parameters.score_source != "generate":
+                raise ValueError("Composition requires generated score mode")
+            if template != "music-compose":
+                recipe.parameters.node_parameters(
+                    **self.native_music_config.policy.parameter_limits()
+                )
+            prompt = None
+        elif registered:
             recipe = self.definitions.build(template, parameters)
             prompt = self.prompt(recipe)
         elif template in native:
@@ -460,6 +514,10 @@ class WorkflowStore:
         schema = data.get("schema_version", 1)
         if type(schema) is not int:
             raise ValueError("Invalid recipe schema")
+        if schema == 15:
+            recipe = NativeMusicRecipe.model_validate(data)
+            self._require_supported_recipe(recipe)
+            return recipe
         if schema in (2, 3):
             raise RetiredRecipeError("Custom ComfyWorkFlow recipe execution is retired")
         if schema == 11:
@@ -475,6 +533,9 @@ class WorkflowStore:
             9: (self.speech_enabled and self.speech_http, ReferenceSpeechRecipe),
             5: (self.music_enabled, MusicRecipe),
             6: (self.transcription_enabled, TranscriptionRecipe),
+            13: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
+            14: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
+            12: (self.seedvc_enabled, SeedVCRecipe),
         }
         if schema in native:
             enabled, recipe_type = native[schema]
@@ -485,12 +546,22 @@ class WorkflowStore:
 
     def _require_supported_recipe(self, recipe: AnyRecipe) -> None:
         """Recheck enabled native routes without mutable provider graph authority."""
+        if isinstance(recipe, NativeMusicRecipe):
+            if (
+                self.native_music_config is None
+                or recipe.profile_digest != self.native_music_config.digest
+            ):
+                raise ValueError("Native Music profile changed or disabled")
+            return
         if isinstance(recipe, NATIVE_RECIPES):
             enabled = {
                 SpeechRecipe: self.speech_enabled,
                 ReferenceSpeechRecipe: self.speech_enabled and self.speech_http,
                 MusicRecipe: self.music_enabled,
                 TranscriptionRecipe: self.transcription_enabled,
+                RifeRecipe: RIFE_TEMPLATE in self.postprocess_templates,
+                SeedVRRecipe: SEED_TEMPLATE in self.postprocess_templates,
+                SeedVCRecipe: self.seedvc_enabled,
             }[type(recipe)]
             if not enabled:
                 raise ValueError("Native recipe is disabled")
@@ -520,12 +591,17 @@ class WorkflowStore:
 
     def routing(self, recipe: AnyRecipe) -> tuple[str, str]:
         self._require_supported_recipe(recipe)
+        if isinstance(recipe, NativeMusicRecipe):
+            return NATIVE_MUSIC_PROVIDER, recipe.operation
         if isinstance(recipe, NATIVE_RECIPES):
             return {
                 SpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
                 ReferenceSpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
                 MusicRecipe: (MUSIC_PROVIDER, MUSIC_CAPABILITY),
                 TranscriptionRecipe: (TRANSCRIPTION_PROVIDER, TRANSCRIPTION_CAPABILITY),
+                RifeRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
+                SeedVRRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
+                SeedVCRecipe: (SEEDVC_PROVIDER, SEEDVC_CAPABILITY),
             }[type(recipe)]
         if isinstance(recipe, VideoRecipe):
             return "comfyui", "video.generate"
@@ -546,10 +622,19 @@ class WorkflowStore:
             if self.speech_http:
                 descriptors.append(reference_speech_descriptor())
             descriptors.append(speech_descriptor(self.speech_http))
+        if self.native_music_config is not None:
+            descriptors.extend(
+                native_music_descriptor(self.native_music_config, t) for t in NATIVE_MUSIC_TEMPLATES
+            )
         if self.music_enabled:
             descriptors.append(music_descriptor())
         if self.transcription_enabled:
             descriptors.append(transcription_descriptor())
+        descriptors.extend(
+            postprocess_descriptor(template) for template in self.postprocess_templates
+        )
+        if self.seedvc_enabled:
+            descriptors.append(seedvc_descriptor())
         saved = []
         for path in sorted(self.directory.glob("*.json")):
             if re.fullmatch(r"[0-9a-f]{32}", path.stem) and not path.is_symlink():

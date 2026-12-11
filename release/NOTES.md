@@ -1,3 +1,7 @@
+# flamoris-generation-controller 1.5.0
+
+Adds opt-in LTX-Video I2V, RIFE 4.26, SeedVR2 and SeedVC ComfyUI profiles. Managed MP4 inputs, verified output geometry and audio preservation, shared job authority and restart recovery. Operator model and node approval and live GPU acceptance remain separate.
+
 # flamoris-generation-controller 1.4.1
 
 Optional Speech speaker guidance overrides. Recipes accept finite Speaker CFG (`cfg_scale_speaker`, 0–10) and KV Scale (`speaker_kv_scale`, greater than 0 and at most 10). Both the resident HTTP and pinned CLI adapters forward explicit values. Omitted/null values retain the prior wire shape and provider defaults. Existing recipes, references and unknown/no-replay behavior are preserved.

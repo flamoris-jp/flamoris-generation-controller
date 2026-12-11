@@ -1,138 +1,107 @@
-# YuE2 native ComfyUI music: isolated preparation
+# Native ComfyUI YuE2 music
 
-Status: isolated parameter, graph-fragment and control-descriptor source; not
-registered, integrated, deployed or qualified. Parallel development must not change shared Controller
-dispatch, runtime ownership, existing music recipes, or production dependencies.
+This candidate registers fixed opt-in `music-compose` and `music-native-generate`
+recipes (schema 15), executed by `comfyui-music` through the existing Controller
+JobStore. Existing schema-5 `music-generate`, Irodori, SheetSage2, LTX, SeedVR2,
+RIFE and SeedVC identities/configuration remain unchanged. Source integration and
+synthetic tests are implemented; no live registration, GPU acceptance or rollout
+is claimed.
 
-## Upstream reference
+## Operator configuration and immutable identity
 
-- [Official native YuE2 nodes](https://github.com/Comfy-Org/ComfyUI/blob/master/comfy_extras/nodes_yue2.py),
-  inspected blob SHA ad8b39cd9c6350f9f2355543b5a1804e1b6ea564.
-- [Official ComfyUI YuE2 guide](https://github.com/Comfy-Org/docs/blob/main/tutorials/audio/yue2/yue2.mdx).
-- Native checkpoint loader provides MODEL, CLIP, VAE. Reuse only weights proven
-  compatible with that loader; a standalone HF/BF16 installation is not proof of
-  native checkpoint compatibility. Model selection comes from the approved
-  installed catalog, not arbitrary paths or downloads.
+`FLAMORIS_YUE2_COMFY_CONFIG` selects a bounded private JSON configuration. It is
+unset by default. Example values below are synthetic and not runnable approvals:
 
-## Independent stage contract
+```json
+{
+  "source_revision": "c21722a1c0b596629d055ac5f55490f42859ecdb",
+  "checkpoint": "approved-yue2.safetensors",
+  "checkpoint_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "node_manifest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "max_duration": 120.0,
+  "max_steps": 64,
+  "samplers": ["dpm_2"],
+  "schedulers": ["sgm_uniform"]
+}
+```
 
-`yue2_native_parameters.py` provides validated stage values, not an executable
-graph or a new public operation. The trusted graph supplies node IDs and links.
+The checkpoint must be a unique ordinary `checkpoint` catalog entry. Its exact
+bytes are hashed without deserializing weights before POST. The canonical node
+manifest covers bounded `/object_info` input/output definitions for all nine
+reviewed classes, including composition-only/off routes. Operator node approval
+must additionally include CheckpointLoaderSimple, YuE2GenerateABC,
+YuE2GenerateMusic, EmptyYuE2LatentAudio, ConditioningZeroOut, KSampler,
+VAEDecodeAudio, SaveAudio and PreviewAny. A standalone BF16/HF installation is
+not proof that a native checkpoint is compatible. No downloads or runtime
+activation are performed. Changing the configuration digest invalidates saved
+native recipes; active receipts must be reconciled with the previous authority.
 
-| Stage | Values |
+Topology follows [upstream YuE2 nodes](https://github.com/Comfy-Org/ComfyUI/blob/c21722a1c0b596629d055ac5f55490f42859ecdb/comfy_extras/nodes_yue2.py)
+and [PreviewAny](https://github.com/Comfy-Org/ComfyUI/blob/c21722a1c0b596629d055ac5f55490f42859ecdb/comfy_extras/nodes_preview_any.py),
+plus the official Text to Music template. Live installed specs and checkpoint
+identity are rechecked before submission; fixture agreement is not installation
+evidence.
+
+## Independent stages and outputs
+
+| Operation/stage | Source contract |
 | --- | --- |
-| Request | style, lyrics, score source, mode, optional provided ABC |
-| Composition | seed, max_abc_tokens, temperature, top_p, top_k, repetition_penalty, penalty_window |
-| Semantic | seed, max_duration, temperature, top_p, top_k, repetition_penalty, cfg_scale |
-| Acoustic | seed, steps, cfg, sampler_name, scheduler, denoise |
+| Compose ABC | Checkpoint + ABC generator + bounded PreviewAny; no semantic/acoustic nodes |
+| Generate with planned score | Composition ABC feeds semantic conditioning, then latent sampling/audio decoding |
+| Generate with edited score | Exact provided ABC; composition node omitted |
+| Generate without score | Empty ABC; composition and score output omitted |
+| Semantic/acoustic settings | Separate seeds and controls; semantic seconds output drives latent duration |
 
-Use separate seeds for the three stages; limit them to the browser's exact safe
-integer range. Random seeds must be resolved once before durable submission.
-Generated ABC connects to the semantic node; supplied ABC skips composition;
-off mode passes empty ABC, not an unsupported upstream mode enum. Automatic
-semantic CFG resolves to 1.0 with score or 1.01 without score, while explicit
-overrides remain distinct. The semantic duration output, not the duration ceiling,
-must drive EmptyYuE2LatentAudio; batch size initially remains one. Default duration
-30 seconds is a deliberate retained product default, not the upstream 360 seconds.
-The upstream ceiling of 900 seconds is not an operational guarantee.
-Reject values above qualified operator limits rather than silently clamp. Sampler
-and scheduler choices require approved installed values. Expose qualified controls
-via descriptors; do not send arbitrary node fields, graph IDs, paths or links.
+All 25 leaf parameters are exposed to the dedicated Studio controls. Separate
+composition, semantic and acoustic seeds are explicit integers up to `2**53-1`.
+The request validator rejects unknown fields, nonfinite values, controls outside
+qualified operator limits and unsupported text. Nullable semantic CFG means
+automatic 1.0 with score or 1.01 without; explicit zero remains distinct.
+`music_score.py` retains exact UTF-8 score hashes and edit-parent links. Text and
+external-directive checks are bounded input validation, not a complete ABC parser.
 
-## Follow-on vertical slices
+Composition returns ABC and request metadata. Scored generation returns WAV,
+ABC and metadata; off-mode generation returns WAV and metadata. Preview text,
+node IDs, role sets and provider filenames are checked against the fixed graph.
+Native SaveAudio's FLAC is bounded-decoded to stereo 48 kHz PCM16 WAV; channel,
+rate and actual semantic duration are checked. Original native duration and
+request/profile/score hash metadata are retained. These checks certify neither
+musical quality nor vocal similarity. Metadata is not an acoustic conditioning
+cache and does not promise standalone acoustic replay.
 
-1. Inspect installed native nodes, checkpoint and official exported API graph.
-   Pin exact source/model/node identities; test typed port links and native
-   acoustic defaults (32 steps, dpm_2, sgm_uniform, CFG 1). Validate operator
-   limits and a short real generation separately. Do not assume installed
-   nodes or GPU readiness from this document.
-2. Add a distinct bounded music declaration and registered graph via the
-   shared Controller, preserving existing schema-5 music-generate and its
-   historical records. Use installed-node and model approval, immutable recipe
-   identity, same admission authority and unknown/no-replay semantics.
-3. Define explicit WAV/ABC/metadata result roles and bounded retrieval; verify
-   actual save/output nodes and ABC capture before promising artifacts.
-   ABC-to-MIDI is symbolic conversion, not isolated instruments.
-4. Studio discovers the matched descriptor via authenticated Controller HTTP;
-   group all qualified controls into composition/semantic/acoustic sections.
-   Preserve ownership, CSRF, request fencing, history, random seed replay
-   metadata, result preview/download, and existing native profile until cutover.
-5. Separate compose, render-score and transcription/cover profiles after exact
-   contracts and owned reference-audio inputs are qualified.
-6. Independent optional STEM separation operation for any authorized mix:
-   qualify a specific Demucs/RoFormer model, license and installed node
-   schema; expose only its actual output roles (e.g. 2/4/6 stems as supported).
-   Never label separated audio as native generated stems. Preserve original
-   mix, output alignment and immutable ownership. Review bounded audio
-   transfer, failure handling, residual leakage and actual listening quality.
-7. Match Controller/Studio/facade releases with other ComfyUI work. GPU
-   lifecycle remains with GPU Node Manager. No runtime switching, downloads,
-   dependency changes, production rollout, deletion or merges in this slice.
+## Admission, recovery and retrieval
 
-## Acceptance
+Both internal HTTP and existing external MCP `workflows.build` / `jobs.*` use
+one Controller reservation. Journal before POST, never retry ambiguous acceptance,
+restore acknowledged provider receipts after restart, and release only on a
+confirmed terminal outcome. Queue disappearance does not prove cancellation.
+Targeted running interruption requires the existing operator opt-in. The adapter
+uses the existing ComfyUI client and does not own another GPU lifecycle.
 
-Unit tests exercise pure DTO validation, independent seeds, score routing,
-explicit limits and allowlisted sampler/scheduler. These tests do not prove
-graph registration, inference, sound quality, installed compatibility, or
-browser execution. Follow existing domain/API, multi-user and unknown recovery
-tests when wiring the profile. Commit no media; use synthetic fixtures and
-external artifact storage. No real-machine receipt belongs in public docs.
+Artifacts are retained under ordinary owned job storage, hashed and immutable on
+retry. Bounded asset streaming/transfer publishes the declared WAV/ABC/metadata
+roles. No raw provider path or original media bytes are embedded in public docs.
+Default-disabled configuration does not change old recipes or production data.
+Rollback must preserve unresolved native reservations and their original binary
+until reconciled; an older schema reader cannot reinterpret schema 15.
 
-## Parallel source slice: graph and editor controls
+## Combined source validation and remaining acceptance
 
-`yue2_native_graph.py` now constructs **graph fragments**, with no output-node
-attachment, registration, network calls, downloads or execution. Node topology
-was reviewed against ComfyUI source revision
-`c21722a1c0b596629d055ac5f55490f42859ecdb` and the official
-[Text to Music template](https://github.com/Comfy-Org/workflow_templates/blob/main/templates/audio_yue2_text2music.json).
-The topology tests use synthetic typed ports, not installed-node evidence.
+The full Controller suite includes the native pipeline, compose/provided/off
+routes, checkpoint/node mismatch rejection, restart/unknown/no-replay, asset
+transfer, and the existing LTX/SeedVR2/RIFE/SeedVC tests. A five-family test starts
+with each family in turn and confirms the same admission fence rejects all other
+submissions. Studio also tests the authenticated Controller HTTP path, dedicated
+editor, ownership/CSRF/request replay and declared output roles.
 
-- `compose` contains checkpoint loading and ABC generation only. Unused semantic
-  and acoustic budgets do not prevent composition.
-- `generate` supports generated, provided/edited and absent ABC; the provided/off
-  paths omit the composition node. Conditioning drives sampling and the semantic
-  seconds output drives latent duration. The three seeds remain independent.
-- Checkpoint membership and operator limits/approved samplers are explicit trusted
-  inputs. The module cannot authorize a model or a caller by itself.
-- The fragment exposes internal ABC/audio ports only. A matched adapter must
-  qualify save/capture nodes, media format, owned outputs, bounded transfers and
-  manifests before advertising downloadable WAV/ABC artifacts. Existing generic
-  image declarations must not be repurposed to register this audio fragment.
+MIDI conversion, native SheetSage2 linkage, standalone acoustic replay and
+Demucs/RoFormer separation remain separate implementations. Future HeartMuLa and
+ACE-Step providers must publish their own qualified capabilities rather than
+claim YuE2 stage/ABC compatibility. Their absence is not papered over with a
+speculative generic registry.
 
-`yue2_native_descriptor.py` describes all **25 leaf parameters** for a dedicated
-Studio editor, grouped by request/composition/semantic/acoustic. It preserves
-nullable automatic guidance, explicit zero, conditional score controls, bounded
-text, browser-safe seeds and operator ceilings. The preparation descriptor is
-explicitly `submittable: false`; it is not added to workflow discovery.
-`music_score.py` supplies provider-neutral immutable ABC revisions with exact
-UTF-8 content hashes and edit-parent links. Revisions contain text, not paths or
-an ownership grant. Bounds/directive checks are not a complete ABC syntax parser.
-
-The companion Studio source component is isolated from existing Music/Video/
-Speech routes and shared gateway code. It does not submit, store a private draft
-or enable a profile. Match its synthetic control fixture to this descriptor;
-retain Studio-side validation of future untrusted discovery responses.
-
-## Music operation boundaries and remaining implementation
-
-| Creative operation | Source status / next integration gate |
-| --- | --- |
-| Compose ABC | Pure composition fragment; qualify ABC output capture and the normal owned recipe/job route |
-| Edit and regenerate | Immutable score revision and provided-ABC generation fragment; connect owned draft/history and score download |
-| Generate music | Pure semantic + acoustic graph; add a distinct retained declaration/adapter without changing schema 5 |
-| Audio synthesis controls | Independent acoustic seed/steps/CFG/sampler/scheduler/denoise; standalone acoustic rerender still needs immutable retained conditioning and its exact upstream contract |
-| ABC to MIDI | Separate symbolic conversion; converter/ABC dialect, license, bounds and error handling remain to be qualified; no fabricated MIDI conversion adapter |
-| SheetSage2 transcription | Existing schema-6 provider remains unchanged; connect its authorized ABC output through an owned text snapshot, not a raw provider path |
-| Demucs / RoFormer separation | Separate operation consuming an owned immutable mix; qualify exact model/node/license and supported stem roles, preserve mix and aligned output length |
-| HeartMuLa / ACE-Step | Future music providers may publish their own qualified descriptors and stage capabilities; never assume YuE2 ABC/stage support or enable via a provider name alone |
-
-Composition, generation and separation remain independent **creative operations**,
-not separate GPU authorities. Every future adapter must use the existing single
-Controller reservation, owned inputs, unknown/no-replay behavior and explicit
-output roles. Audio synthesis here means YuE2's acoustic stage; it does not alter
-Speech or the concurrent SeedVC work. No orchestration engine, speculative generic
-provider registry or parallel lifecycle owner is introduced.
-
-Validation for this slice: full Controller suite, Ruff lint/format, package build
-and installed core imports without MCP/HTTP. These source checks do not establish
-browser submission, installed node/checkpoint compatibility or real audio quality.
+Before joint rollout, qualify exact installed nodes/model/ROCm resources, run
+short real jobs for all five families, inspect hashes/geometry/frame rate/audio
+preservation, listen/view quality, and exercise Studio inputs/Assets reuse and
+cross-account denial. Software CI is not real GPU or browser acceptance. Merging,
+releasing and production configuration changes require their separate instruction.

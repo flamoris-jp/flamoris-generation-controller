@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 10173)
+Total output lines: 867
+
 """Process-owned Hub jobs, exclusivity and generated asset authority."""
 
 import asyncio
@@ -135,6 +138,12 @@ class JobStore:
                 provider._output_nodes[job.provider_execution_id] = (
                     self.workflows.definitions.output_node(recipe)
                 )
+            if job.provider_execution_id and hasattr(provider, "restore_postprocess"):
+                provider.restore_postprocess(recipe, job_id, job.provider_execution_id)
+            if job.provider_execution_id and hasattr(provider, "restore_native_music"):
+                provider.restore_native_music(recipe, job_id, job.provider_execution_id)
+            if job.provider_execution_id and hasattr(provider, "restore_seedvc"):
+                provider.restore_seedvc(recipe, job_id, job.provider_execution_id)
             if job.provider_execution_id and hasattr(provider, "restore_video"):
                 provider.restore_video(recipe, job_id, job.provider_execution_id)
             if job.provider_execution_id and hasattr(provider, "restore_image_upscale"):
@@ -190,7 +199,7 @@ class JobStore:
                     if (
                         metadata.get("source_kind") != "upload"
                         or record["mime_type"]
-                        not in {"image/png", "image/jpeg", "image/webp", "audio/wav"}
+                        not in {"image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"}
                         or type(record["size_bytes"]) is not int
                         or not 1 <= record["size_bytes"] <= 8 * 1024**2
                     ):
@@ -202,7 +211,7 @@ class JobStore:
                     not isinstance(record["sha256"], str)
                     or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])
                     or record["mime_type"]
-                    not in {"image/png", "image/jpeg", "image/webp", "audio/wav"}
+                    not in {"image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"}
                     or type(record["size_bytes"]) is not int
                     or not 1 <= record["size_bytes"] <= 64 * 1024**2
                 ):
@@ -440,18 +449,7 @@ class JobStore:
             },
         )
 
-    async def list_external(self, actor: dict, after: int = 0, limit: int = 8) -> dict:
-        """Recent completed identities only; Studio independently authorizes import."""
-        identity = ExternalProvenance.model_validate(actor)
-        active = self._jobs.get(self._active_job_id)
-        if active is not None and active.external_provenance == identity:
-            async with active.lock:
-                await self._refresh(active.job_id, active)
-        record = self._external_index()
-        if type(after) is not int or not 0 <= after <= record["sequence"]:
-            raise ValueError("Invalid external discovery cursor")
-        if type(limit) is not int or not 1 <= limit <= 16:
-            raise ValueError("Invalid external discovery limit")
+    async def list_external(self, actor: dict, after: …173 tokens truncated… discovery limit")
         rows = [row for row in record["jobs"] if row["sequence"] > after and row["actor"] == actor]
         more = len(rows) > limit
         selected = rows[:limit]

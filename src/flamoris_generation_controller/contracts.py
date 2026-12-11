@@ -84,7 +84,7 @@ class Upload(Request):
 
 
 class UploadBegin(Upload):
-    mime_type: Literal["image/png", "image/jpeg", "image/webp", "audio/wav"]
+    mime_type: Literal["image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"]
     size_bytes: Annotated[int, Field(ge=1, le=8 * 1024**2)]
     sha256: Digest
 

@@ -27,11 +27,20 @@ class H3VideoDeclaration(Declaration):
     video: VideoContract
 
 
+class LTXVideoDeclaration(Declaration):
+    version: Literal[4] = 4
+    video: VideoContract
+
+
 def video_profile(decl):
+    if isinstance(decl, LTXVideoDeclaration):
+        return "ltx-video-v1"
     return "minimax-h3-video-v1" if isinstance(decl, H3VideoDeclaration) else "wan-video-v1"
 
 
 def parse_declaration(value):
+    if type(value) is dict and value.get("version") == 4:
+        return LTXVideoDeclaration.model_validate(value)
     if type(value) is dict and value.get("version") == 3:
         return H3VideoDeclaration.model_validate(value)
     if type(value) is dict and value.get("version") == 2:
@@ -115,6 +124,11 @@ def validate_video(graph, decl):
     This is an execution contract, not evidence that a model follows a pose.
     Trusted node code and a real exported graph still require operator review.
     """
+    if isinstance(decl, LTXVideoDeclaration):
+        from .ltx_video import validate_ltx_video
+
+        validate_ltx_video(graph, decl)
+        return
     spec = decl.video
     h3 = isinstance(decl, H3VideoDeclaration)
     expected = (

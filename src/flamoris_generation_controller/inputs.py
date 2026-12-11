@@ -23,7 +23,7 @@ MAX_DISK_BYTES = 512 * 1024**2
 MAX_JOB_INPUTS = 4
 MAX_JOB_BYTES = 128 * 1024**2
 RETENTION_SECONDS = 24 * 3600
-ALLOWED_TYPES = {"image/png", "image/jpeg", "image/webp", "audio/wav"}
+ALLOWED_TYPES = {"image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"}
 
 
 def media_type(prefix):
@@ -35,6 +35,8 @@ def media_type(prefix):
         return "image/webp"
     if prefix.startswith(b"RIFF") and prefix[8:12] == b"WAVE":
         return "audio/wav"
+    if len(prefix) >= 12 and prefix[4:8] == b"ftyp":
+        return "video/mp4"
     raise ValueError("Unsupported input media signature")
 
 
@@ -276,6 +278,21 @@ class ManagedInputs:
                     now = time.time()
                     with open_asset(files, "content") as fd:
                         file_identity = identity(os.fstat(fd))
+                        if source["mime_type"] == "video/mp4":
+                            from .video_input import validate_video_input
+
+                            data = os.pread(fd, total + 1, 0)
+                            if (
+                                len(data) != total
+                                or hashlib.sha256(data).hexdigest() != source["sha256"]
+                            ):
+                                raise ValueError("Video snapshot content changed")
+                            # Retain the creation lock until the bounded decoder exits.
+                            from .input_uploads import decode_with_fence
+
+                            await decode_with_fence(validate_video_input, data)
+                            if identity(os.fstat(fd)) != file_identity:
+                                raise ValueError("Video snapshot identity changed")
                     record = dict(
                         version=1,
                         input_id=input_id,

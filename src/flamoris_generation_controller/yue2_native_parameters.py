@@ -15,7 +15,9 @@ MAX_SEED = 2**53 - 1  # Exact browser/JSON integer range.
 
 
 class _Parameters(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+    model_config = ConfigDict(
+        extra="forbid", frozen=True, hide_input_in_errors=True, validate_default=True
+    )
 
 
 class CompositionParameters(_Parameters):
