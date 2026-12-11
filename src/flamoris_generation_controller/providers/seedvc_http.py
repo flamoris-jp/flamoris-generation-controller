@@ -144,9 +144,7 @@ class SeedVCHTTPProvider:
 
     async def _request(self, method, route, *, limit=16384, **kwargs):
         async with asyncio.timeout(self.config.timeout_seconds):
-            async with self.client.stream(
-                method, self.config.url + route, **kwargs
-            ) as response:
+            async with self.client.stream(method, self.config.url + route, **kwargs) as response:
                 if response.headers.get("content-encoding", "identity").lower() != "identity":
                     raise ValueError("Encoded SeedVC response is unsupported")
                 length = response.headers.get("content-length")
