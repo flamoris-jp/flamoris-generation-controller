@@ -6,13 +6,13 @@ import logging
 import os
 from pathlib import Path
 
+from .. import postprocess_comfy as post
 from ..asset_files import AssetFiles
 from ..comfyui import ComfyUIClient
 from ..durable import Records
 from ..image_decode import decode_image
 from ..image_upscale import contract, input_dimensions, output_item, verified_image
 from ..models import ModelCatalog
-from .. import postprocess_comfy as post
 from ..reference_comfy import IMAGE_NODES, ReferenceRecipe
 from ..video import VIDEO_BYTES, owned_video_output, verify_mp4, video_parameters
 from ..workflows import (
@@ -482,7 +482,9 @@ class ComfyUIProvider:
 
     async def inspect(self, execution_id: str) -> JobSnapshot:
         if execution_id in self._post_runs:
-            raw = await self.client.inspect(execution_id, input_preview_job=self._post_runs[execution_id][0])
+            raw = await self.client.inspect(
+                execution_id, input_preview_job=self._post_runs[execution_id][0]
+            )
         else:
             raw = await self.client.inspect(execution_id)
         self._release_inputs(execution_id, raw)
@@ -490,7 +492,9 @@ class ComfyUIProvider:
 
     async def cancel(self, execution_id: str) -> JobSnapshot:
         if execution_id in self._post_runs:
-            raw = await self.client.cancel(execution_id, input_preview_job=self._post_runs[execution_id][0])
+            raw = await self.client.cancel(
+                execution_id, input_preview_job=self._post_runs[execution_id][0]
+            )
         else:
             raw = await self.client.cancel(execution_id)
         self._release_inputs(execution_id, raw)

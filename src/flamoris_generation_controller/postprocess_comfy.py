@@ -186,24 +186,26 @@ def build_prompt(recipe, job_id, source, output):
         "2": node("GetVideoComponents", video=["1", 0]),
     }
     if isinstance(recipe, RifeRecipe):
-        graph.update({
-            "3": node(
-                "RIFE VFI",
-                ckpt_name="rife426.pth",
-                frames=["2", 0],
-                clear_cache_after_n_frames=1,
-                multiplier=2,
-                fast_mode=True,
-                ensemble=False,
-                scale_factor=1.0,
-                dtype="float32",
-                torch_compile=False,
-                batch_size=1,
-            ),
-            "4": node("ImageCrop", image=["3", 0], width=source.width, height=source.height, x=0, y=0),
-            "5": node("ImageFromBatch", image=["4", 0], batch_index=2 * source.frames - 2, length=1),
-            "6": node("ImageBatch", image1=["4", 0], image2=["5", 0]),
-        })
+        graph.update(
+            {
+                "3": node(
+                    "RIFE VFI",
+                    ckpt_name="rife426.pth",
+                    frames=["2", 0],
+                    clear_cache_after_n_frames=1,
+                    multiplier=2,
+                    fast_mode=True,
+                    ensemble=False,
+                    scale_factor=1.0,
+                    dtype="float32",
+                    torch_compile=False,
+                    batch_size=1,
+                ),
+                "4": node("ImageCrop", image=["3", 0], width=source.width, height=source.height, x=0, y=0),
+                "5": node("ImageFromBatch", image=["4", 0], batch_index=2 * source.frames - 2, length=1),
+                "6": node("ImageBatch", image1=["4", 0], image2=["5", 0]),
+            }
+        )
         frames = ["6", 0]
     else:
         graph.update({
@@ -244,7 +246,8 @@ def build_prompt(recipe, job_id, source, output):
                 offload_device="cpu",
                 enable_debug=False,
             ),
-        })
+            }
+        )
         frames = ["5", 0]
     graph["8"] = node("CreateVideo", images=frames, fps=output.fps)
     graph["9"] = node(

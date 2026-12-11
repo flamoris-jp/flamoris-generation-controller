@@ -1,7 +1,7 @@
 """The only module that knows ComfyUI HTTP routes and response shapes."""
 
-from urllib.parse import re
-import quote
+import re
+from urllib.parse import quote
 
 import httpx
 

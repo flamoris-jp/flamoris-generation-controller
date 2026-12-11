@@ -19,15 +19,15 @@ from .music import (
     music_descriptor,
     music_profile,
 )
+from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import (
-    CAPABILITY as POSTPROCESS_CAPABILITY,
     POST_RECIPES,
     RIFE_TEMPLATE,
     SEED_TEMPLATE,
     RifeRecipe,
     SeedVRRecipe,
-    descriptor as postprocess_descriptor,
 )
+from .postprocess_comfy import descriptor as postprocess_descriptor
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
