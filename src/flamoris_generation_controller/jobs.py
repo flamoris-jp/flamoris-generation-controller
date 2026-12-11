@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 10173)
-Total output lines: 867
-
 """Process-owned Hub jobs, exclusivity and generated asset authority."""
 
 import asyncio
@@ -449,7 +446,18 @@ class JobStore:
             },
         )
 
-    async def list_external(self, actor: dict, after: …173 tokens truncated… discovery limit")
+    async def list_external(self, actor: dict, after: int = 0, limit: int = 8) -> dict:
+        """Recent completed identities only; Studio independently authorizes import."""
+        identity = ExternalProvenance.model_validate(actor)
+        active = self._jobs.get(self._active_job_id)
+        if active is not None and active.external_provenance == identity:
+            async with active.lock:
+                await self._refresh(active.job_id, active)
+        record = self._external_index()
+        if type(after) is not int or not 0 <= after <= record["sequence"]:
+            raise ValueError("Invalid external discovery cursor")
+        if type(limit) is not int or not 1 <= limit <= 16:
+            raise ValueError("Invalid external discovery limit")
         rows = [row for row in record["jobs"] if row["sequence"] > after and row["actor"] == actor]
         more = len(rows) > limit
         selected = rows[:limit]
