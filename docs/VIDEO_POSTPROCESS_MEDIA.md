@@ -31,3 +31,13 @@ remain unchanged. Stored bytes and identity are verified before publication;
 the existing cancellation fence covers the decoder. This does not activate a
 video-consuming provider, expose Studio video upload UI or implement audio remux.
 Matched MCP schema/catalog and browser integration are separate work.
+
+
+## AAC preservation primitive
+
+A pure bounded remux utility accepts a validated source MP4 and a silent,
+validated processed MP4 of exactly the same rational duration. AAC is
+packet-copied, not encoded again. The result is decoded and its audio packet
+payload hashes and rational timing are compared against the source before
+returning bytes. Unsupported timing/container cases fail rather than silently
+changing audio. This is not yet connected to the provider/job publication path.
