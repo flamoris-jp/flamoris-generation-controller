@@ -17,7 +17,7 @@ from .workflows import checked_id
 MAX_UPLOAD_BYTES = 8 * 1024**2
 UPLOAD_SECONDS = 600
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp"}
-UPLOAD_TYPES = IMAGE_TYPES | {"audio/wav"}
+UPLOAD_TYPES = IMAGE_TYPES | {"audio/wav", "video/mp4"}
 
 
 def decode_upload(data, mime):
@@ -25,7 +25,29 @@ def decode_upload(data, mime):
         from .reference_audio import validate_reference_audio
 
         return validate_reference_audio(data)
+    if mime == "video/mp4":
+        from .video_input import validate_video_input
+
+        return validate_video_input(data)
     return decode_image(data, mime)
+
+
+async def decode_with_fence(decoder, *args):
+    """Keep the mutation lock until a bounded decoder exits, even on cancellation."""
+    task = asyncio.create_task(asyncio.to_thread(decoder, *args))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise
 
 
 def pending_record(input_id, files, *, expired=False):
@@ -218,23 +240,9 @@ class InputUploads:
                         raise ValueError("Upload integrity mismatch")
                     # Keep the mutation lock until the bounded decoder exits,
                     # including cancellation, so aborted requests cannot pile up workers.
-                    task = asyncio.create_task(
-                        asyncio.to_thread(decode_upload, data, record["mime_type"])
-                    )
                     self.managed._used.add(upload_id)
                     try:
-                        await asyncio.shield(task)
-                    except asyncio.CancelledError:
-                        while not task.done():
-                            try:
-                                await asyncio.shield(task)
-                            except asyncio.CancelledError:
-                                continue
-                            except Exception:
-                                break
-                        if not task.cancelled():
-                            task.exception()
-                        raise
+                        await decode_with_fence(decode_upload, data, record["mime_type"])
                     finally:
                         self.managed._used.discard(upload_id)
                     if identity(os.fstat(fd)) != record["identity"]:

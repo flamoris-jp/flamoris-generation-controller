@@ -194,7 +194,7 @@ class ComfyUIInputs:
         if len(records) > self.max_files:
             raise ValueError("ComfyUI input file budget exceeded")
         for name, record in records.items():
-            if not re.fullmatch(r"[a-f0-9]{32}-[a-f0-9]{32}\.(png|jpg|webp)", name):
+            if not re.fullmatch(r"[a-f0-9]{32}-[a-f0-9]{32}\.(png|jpg|webp|mp4)", name):
                 raise ValueError("Invalid ComfyUI input filename")
             if not isinstance(record, dict) or set(record) != {
                 "job_id",
@@ -281,7 +281,12 @@ class ComfyUIInputs:
                 pass
 
     def stage(self, job_id, data, mime_type):
-        suffix = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(mime_type)
+        suffix = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+            "video/mp4": ".mp4",
+        }.get(mime_type)
         if (
             not isinstance(job_id, str)
             or not re.fullmatch(r"[a-f0-9]{32}", job_id)
