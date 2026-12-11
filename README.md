@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 1.6.0 adds [native ComfyUI YuE2 composition and music](docs/YUE2_NATIVE_MUSIC.md), alongside the existing LTX/SeedVR2/RIFE/SeedVC profiles. Native YuE2 remains opt-in; operator model/node approval and real GPU/browser acceptance are separate.
+
 Controller 1.4.0 adds [bounded Real-ESRGAN single-image enlargement](docs/IMAGE_UPSCALE.md)
 through the existing declared image contract and ordinary `upscale_model` catalog.
 Operator node/weight approval and shared managed inputs are required. Source

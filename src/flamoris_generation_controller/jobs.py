@@ -137,6 +137,8 @@ class JobStore:
                 )
             if job.provider_execution_id and hasattr(provider, "restore_postprocess"):
                 provider.restore_postprocess(recipe, job_id, job.provider_execution_id)
+            if job.provider_execution_id and hasattr(provider, "restore_native_music"):
+                provider.restore_native_music(recipe, job_id, job.provider_execution_id)
             if job.provider_execution_id and hasattr(provider, "restore_seedvc"):
                 provider.restore_seedvc(recipe, job_id, job.provider_execution_id)
             if job.provider_execution_id and hasattr(provider, "restore_video"):
