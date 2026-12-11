@@ -24,6 +24,7 @@ from .providers.irodori_http import IrodoriHTTPProvider
 from .providers.sheetsage2 import SheetSage2Config, SheetSage2Provider
 from .providers.yue2 import Yue2Config, Yue2Provider
 from .retention import RetentionStore
+from .seedvc import REQUIRED_NODES, SEEDVC_CAPABILITY, SEEDVC_PROVIDER, SEEDVC_TEMPLATE
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
@@ -52,6 +53,10 @@ class GenerationController:
         self._close_task: asyncio.Task[None] | None = None
         try:
             catalog = ModelCatalog(settings)
+            seedvc_enabled = bool(
+                settings.seedvc_comfy_manifest
+                and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
+            )
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -60,6 +65,7 @@ class GenerationController:
                 speech_http=settings.irodori_url is not None,
                 music_enabled=settings.yue2_config is not None,
                 transcription_enabled=settings.sheetsage2_config is not None,
+                seedvc_enabled=seedvc_enabled,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
             client = ComfyUIClient(settings, transport)
@@ -148,6 +154,15 @@ class GenerationController:
                         provider_id=TRANSCRIPTION_PROVIDER,
                         runtime_id="sheetsage2-cpu-v1",
                         workflow_templates=(TRANSCRIPTION_TEMPLATE,),
+                    )
+                )
+            if seedvc_enabled:
+                capabilities.register(
+                    Capability(
+                        capability_id=SEEDVC_CAPABILITY,
+                        provider_id=SEEDVC_PROVIDER,
+                        runtime_id="comfyui",
+                        workflow_templates=(SEEDVC_TEMPLATE,),
                     )
                 )
             retention = None
