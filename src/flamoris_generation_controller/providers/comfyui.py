@@ -1,6 +1,7 @@
 """ComfyUI implementation of the provider-neutral generation contract."""
 
 import asyncio
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ from ..durable import Records
 from ..image_decode import decode_image
 from ..image_upscale import contract, input_dimensions, output_item, verified_image
 from ..models import ModelCatalog
+from .. import postprocess_comfy as post
 from ..reference_comfy import IMAGE_NODES, ReferenceRecipe
 from ..video import VIDEO_BYTES, owned_video_output, verify_mp4, video_parameters
 from ..workflows import (
@@ -85,6 +87,8 @@ class ComfyUIProvider:
         self._videos: dict[str, tuple[str, dict]] = {}
         self._upscales: dict[str, tuple[str, dict | None]] = {}
         self._upscale_receipts = Records(settings.output_dir, "image-upscale-receipts-v1", 16384)
+        self._post_runs = {}
+        self._post_root = settings.output_dir / "video-postprocess-sources-v1"
 
     def restore_image_upscale(self, recipe, job_id, execution_id):
         if not isinstance(recipe, DeclaredRecipe):
@@ -144,6 +148,8 @@ class ComfyUIProvider:
         )
 
     async def submit(self, request: GenerationRequest, job_id: str) -> ProviderJob:
+        if isinstance(request.payload, post.POST_RECIPES):
+            return await self._submit_postprocess(request, job_id)
         operation = (
             "video.generate" if isinstance(request.payload, VideoRecipe) else "image.generate"
         )
@@ -183,6 +189,163 @@ class ComfyUIProvider:
         execution_id = await self.client.submit(prompt, job_id)
         self._output_nodes[execution_id] = output_node
         return ProviderJob(execution_id=execution_id)
+
+    def restore_postprocess(self, recipe, job_id, execution_id):
+        if isinstance(recipe, post.POST_RECIPES):
+            self._output_nodes[execution_id] = "9"
+            self._post_runs[execution_id] = (job_id, recipe)
+
+    def _post_records(self, job_id):
+        return Records(self._post_root, job_id, 16384)
+
+    def _post_source_budget(self):
+        # Private source snapshots are retained; no automatic deletion of media.
+        if self._post_root.exists():
+            if self._post_root.is_symlink():
+                raise ValueError("Invalid postprocess source root")
+            count = total = 0
+            with os.scandir(self._post_root) as entries:
+                for entry in entries:
+                    count += 1
+                    if count >= 128 or not entry.is_dir(follow_symlinks=False):
+                        raise ValueError("Postprocess source snapshot count exceeded")
+                    with AssetFiles(self._post_root, entry.name, create=False) as files:
+                        total += files.size("source.mp4") or 0
+            return 512 * 1024**2 - total
+        return 512 * 1024**2
+
+    async def _submit_postprocess(self, request, job_id):
+        recipe = request.payload
+        settings = self.client.settings
+        if (
+            request.operation != post.CAPABILITY
+            or recipe.template not in post.enabled_templates(settings)
+            or self.managed_inputs is None
+            or self.input_copies is None
+            or not self.input_copies.available()
+        ):
+            raise SubmissionRejected("Postprocess policy or managed video storage unavailable")
+        posted = False
+        try:
+            if self._post_records(job_id).read("request.json") is not None:
+                raise ValueError("Postprocess request already recorded")
+            async with self.managed_inputs.stage(
+                job_id,
+                {"source_video": recipe.parameters.source_video},
+                {"source_video": {"video/mp4"}},
+            ) as readers:
+                reader = readers["source_video"]
+                data = bytearray()
+                async for chunk in reader.chunks():
+                    if len(data) + len(chunk) > post.MAX_VIDEO_INPUT_BYTES:
+                        raise ValueError("Postprocess source exceeds byte limit")
+                    data.extend(chunk)
+                payload = bytes(data)
+                source = post.clip_from(payload)
+                output = post.target_clip(recipe, source)
+                graph = post.build_prompt(recipe, job_id, source, output)
+                post.validate_installed(graph, await self.client.object_info(graph))
+                if len(payload) > self._post_source_budget():
+                    raise ValueError("Postprocess private source quota exceeded")
+                prepared = post.prepare_provider_input(recipe, payload, source)
+                with AssetFiles(self._post_root, job_id) as files:
+                    files.write("source.mp4", payload, replace=False)
+                    fd = os.open("source.mp4", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=files.fd)
+                    try:
+                        os.fsync(fd)
+                    finally:
+                        os.close(fd)
+                self._post_records(job_id).write(
+                    "request.json",
+                    {
+                        "version": 1,
+                        "job_id": job_id,
+                        "recipe": recipe.model_dump(mode="json"),
+                        "manifest": post.manifest(settings, recipe),
+                        "source_sha256": hashlib.sha256(payload).hexdigest(),
+                    },
+                )
+                graph["1"]["inputs"]["file"] = self.input_copies.stage(
+                    job_id, prepared, "video/mp4"
+                )
+                self.input_copies.before_post(job_id)
+                posted = True
+                execution_id = await self.client.submit(graph, job_id)
+                self.restore_postprocess(recipe, job_id, execution_id)
+                self.input_copies.bind(job_id, execution_id)
+                return ProviderJob(execution_id, {"source_video": dict(reader.metadata)})
+        except BaseException as exc:
+            if not posted or isinstance(exc, SubmissionRejected):
+                try:
+                    self.input_copies.rejected(job_id)
+                except (OSError, ValueError):
+                    logger.warning("Rejected postprocess copy requires reconciliation")
+                if isinstance(exc, Exception):
+                    raise SubmissionRejected("Postprocess input or node validation rejected") from None
+            raise
+
+    def _post_receipt(self, execution_id):
+        job_id, recipe = self._post_runs[execution_id]
+        receipt = self._post_records(job_id).read("request.json")
+        if (
+            not receipt
+            or receipt.get("version") != 1
+            or receipt.get("job_id") != job_id
+            or receipt.get("recipe") != recipe.model_dump(mode="json")
+            or receipt.get("manifest") != post.manifest(self.client.settings, recipe)
+        ):
+            raise ProviderError("Postprocess receipt unavailable; reconcile without replay")
+        return job_id, recipe, receipt
+
+    async def _checked_postprocess(self, execution_id, raw):
+        if raw.get("status") != "completed":
+            return self._owned_observation(raw)
+        job_id, recipe, receipt = self._post_receipt(execution_id)
+        try:
+            item = post.output_item(raw, job_id)
+            with AssetFiles(self._post_root, job_id, create=False) as files:
+                source_data = files.read("source.mp4", post.MAX_VIDEO_INPUT_BYTES)
+            if (
+                source_data is None
+                or hashlib.sha256(source_data).hexdigest() != receipt["source_sha256"]
+            ):
+                raise ProviderError("Postprocess source identity unavailable")
+            source = post.clip_from(source_data)
+            output = post.target_clip(recipe, source)
+            with AssetFiles(self.client.settings.output_dir, job_id) as files:
+                data = files.read("000.mp4", post.MAX_VIDEO_INPUT_BYTES)
+            if data is None:
+                candidate = await self.client.download(item)
+                data = post.finalize(source_data, candidate, source, output)
+            verified = {
+                "sha256": hashlib.sha256(data).hexdigest(),
+                "width": output.width,
+                "height": output.height,
+                "fps": output.fps,
+                "frames": output.frames,
+            }
+            if receipt.get("output") is not None and receipt["output"] != verified:
+                raise ValueError("Postprocess output identity changed")
+        except (ValueError, KeyError, TypeError, OutputPayloadInvalid):
+            return JobSnapshot(status="failed", error={"code": "postprocess_output_invalid"})
+        with AssetFiles(self.client.settings.output_dir, job_id) as files:
+            if files.size("000.mp4") is None:
+                files.write("000.mp4", data, replace=False)
+            fd = os.open("000.mp4", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=files.fd)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        self._post_records(job_id).write("request.json", {**receipt, "output": verified})
+        return JobSnapshot(
+            status="completed",
+            outputs=(
+                ProviderOutput(
+                    "000", "clip.mp4", "video", "video/mp4", OutputRole("video", "video_clip")
+                ),
+            ),
+            metadata={"video_postprocess": verified, "result_validation": "passed"},
+        )
 
     async def _submit_reference(self, recipe, prompt, job_id):
         if (
@@ -318,16 +481,24 @@ class ComfyUIProvider:
         )
 
     async def inspect(self, execution_id: str) -> JobSnapshot:
-        raw = await self.client.inspect(execution_id)
+        if execution_id in self._post_runs:
+            raw = await self.client.inspect(execution_id, input_preview_job=self._post_runs[execution_id][0])
+        else:
+            raw = await self.client.inspect(execution_id)
         self._release_inputs(execution_id, raw)
         return await self._checked_snapshot(execution_id, raw)
 
     async def cancel(self, execution_id: str) -> JobSnapshot:
-        raw = await self.client.cancel(execution_id)
+        if execution_id in self._post_runs:
+            raw = await self.client.cancel(execution_id, input_preview_job=self._post_runs[execution_id][0])
+        else:
+            raw = await self.client.cancel(execution_id)
         self._release_inputs(execution_id, raw)
         return await self._checked_snapshot(execution_id, raw)
 
     async def _checked_snapshot(self, execution_id, raw):
+        if execution_id in self._post_runs:
+            return await self._checked_postprocess(execution_id, raw)
         upscale = self._upscales.get(execution_id)
         if upscale is None or raw.get("status") != "completed":
             return self._normalize(execution_id, raw)
@@ -416,6 +587,16 @@ class ComfyUIProvider:
         return self._owned_observation(raw)
 
     async def materialize(self, execution_id: str, output_id: str) -> bytes:
+        if execution_id in self._post_runs:
+            job_id, _recipe, receipt = self._post_receipt(execution_id)
+            if output_id != "000":
+                raise ProviderError("Unknown postprocess output")
+            with AssetFiles(self.client.settings.output_dir, job_id, create=False) as files:
+                data = files.read("000.mp4", post.MAX_VIDEO_INPUT_BYTES)
+            expected = receipt.get("output", {}).get("sha256")
+            if data is None or hashlib.sha256(data).hexdigest() != expected:
+                raise ProviderError("Verified postprocess output unavailable")
+            return data
         if execution_id in self._upscales:
             job_id, expected = self._upscales[execution_id]
             if expected is None or output_id != "000":
@@ -447,7 +628,7 @@ class ComfyUIProvider:
     async def stream_output(self, execution_id: str, output_id: str):
         from contextlib import aclosing
 
-        if execution_id in self._upscales:
+        if execution_id in self._upscales or execution_id in self._post_runs:
             data = await self.materialize(execution_id, output_id)
             from ..transfers import CHUNK_BYTES
 

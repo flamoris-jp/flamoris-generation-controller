@@ -17,6 +17,8 @@ from .inputs import ManagedInputs
 from .jobs import JobStore
 from .models import ModelCatalog
 from .music import MUSIC_CAPABILITY, MUSIC_PROVIDER, MUSIC_TEMPLATE
+from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
+from .postprocess_comfy import enabled_templates
 from .providers import ProviderRegistry
 from .providers.comfyui import ComfyUIProvider
 from .providers.irodori import IrodoriConfig, IrodoriProvider
@@ -52,6 +54,7 @@ class GenerationController:
         self._close_task: asyncio.Task[None] | None = None
         try:
             catalog = ModelCatalog(settings)
+            postprocess_templates = enabled_templates(settings)
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -60,6 +63,7 @@ class GenerationController:
                 speech_http=settings.irodori_url is not None,
                 music_enabled=settings.yue2_config is not None,
                 transcription_enabled=settings.sheetsage2_config is not None,
+                postprocess_templates=postprocess_templates,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
             client = ComfyUIClient(settings, transport)
@@ -148,6 +152,15 @@ class GenerationController:
                         provider_id=TRANSCRIPTION_PROVIDER,
                         runtime_id="sheetsage2-cpu-v1",
                         workflow_templates=(TRANSCRIPTION_TEMPLATE,),
+                    )
+                )
+            if postprocess_templates:
+                capabilities.register(
+                    Capability(
+                        capability_id=POSTPROCESS_CAPABILITY,
+                        provider_id="comfyui",
+                        runtime_id="comfyui",
+                        workflow_templates=postprocess_templates,
                     )
                 )
             retention = None
