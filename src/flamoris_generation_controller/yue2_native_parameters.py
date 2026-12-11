@@ -33,12 +33,8 @@ class SemanticParameters(_Parameters):
     temperature: float = Field(default=1.0, ge=0, le=5, strict=True, allow_inf_nan=False)
     top_p: float = Field(default=0.95, ge=0.01, le=1, strict=True, allow_inf_nan=False)
     top_k: int = Field(default=100, ge=1, le=32768, strict=True)
-    repetition_penalty: float = Field(
-        default=1.2, ge=0.01, le=10, strict=True, allow_inf_nan=False
-    )
-    cfg_scale: float | None = Field(
-        default=None, ge=0, le=100, strict=True, allow_inf_nan=False
-    )
+    repetition_penalty: float = Field(default=1.2, ge=0.01, le=10, strict=True, allow_inf_nan=False)
+    cfg_scale: float | None = Field(default=None, ge=0, le=100, strict=True, allow_inf_nan=False)
 
 
 class AcousticParameters(_Parameters):
