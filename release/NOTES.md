@@ -1,3 +1,9 @@
+# flamoris-generation-controller 1.6.0
+
+Adds opt-in native ComfyUI YuE2 composition and music generation alongside LTX-Video, SeedVR2, RIFE and SeedVC. Schema-15 recipes expose 25 validated parameters, independent stage seeds and provided/edited or absent ABC. Fixed graphs, pinned operator node/checkpoint identities, bounded ABC/WAV/metadata assets and existing single-authority restart/unknown/no-replay protections are retained. Existing schema-5 YuE2 stays available.
+
+Source integration includes the five-family shared-admission test matrix. Native mode is disabled until explicit operator configuration/approval. This release does not install models, change GPU runtimes, alter production settings or certify real GPU/audio/browser acceptance.
+
 # flamoris-generation-controller 1.5.0
 
 Adds opt-in LTX-Video I2V, RIFE 4.26, SeedVR2 and SeedVC ComfyUI profiles. Managed MP4 inputs, verified output geometry and audio preservation, shared job authority and restart recovery. Operator model and node approval and live GPU acceptance remain separate.
