@@ -310,7 +310,9 @@ class ComfyUIProvider:
         return JobSnapshot(
             status="completed",
             outputs=(
-                ProviderOutput("000", "voice.wav", "audio", "audio/wav", OutputRole("audio", "audio")),
+                ProviderOutput(
+                    "000", "voice.wav", "audio", "audio/wav", OutputRole("audio", "audio")
+                ),
             ),
             metadata={"audio": meta, "result_validation": "passed"},
         )
