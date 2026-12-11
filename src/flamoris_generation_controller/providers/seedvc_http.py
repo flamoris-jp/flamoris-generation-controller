@@ -219,7 +219,10 @@ class SeedVCHTTPProvider:
             _id(job_id)
             if self.stage_root.exists():
                 with os.scandir(self.stage_root) as entries:
-                    if sum(1 for _ in zip(range(MAX_RECORDS), entries, strict=False)) >= MAX_RECORDS:
+                    if (
+                        sum(1 for _ in zip(range(MAX_RECORDS), entries, strict=False))
+                        >= MAX_RECORDS
+                    ):
                         raise ValueError("SeedVC staging capacity exhausted")
             records = self._records(job_id)
             if records.read("request.json") is not None:

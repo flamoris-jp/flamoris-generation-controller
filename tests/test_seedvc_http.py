@@ -69,7 +69,9 @@ class Service:
                 raise httpx.ReadTimeout("lost acceptance", request=request)
             return httpx.Response(202, json={"execution_id": self.job, "accepted": True})
         if path == f"/v1/conversions/{self.job}/result":
-            return httpx.Response(200, content=wav(rate=44100), headers={"content-type": "audio/wav"})
+            return httpx.Response(
+                200, content=wav(rate=44100), headers={"content-type": "audio/wav"}
+            )
         if path == f"/v1/conversions/{self.job}/cancel":
             self.cancelled = True
             self.status = "cancelled"
