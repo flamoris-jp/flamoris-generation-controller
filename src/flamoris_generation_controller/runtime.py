@@ -17,6 +17,8 @@ from .inputs import ManagedInputs
 from .jobs import JobStore
 from .models import ModelCatalog
 from .music import MUSIC_CAPABILITY, MUSIC_PROVIDER, MUSIC_TEMPLATE
+from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
+from .postprocess_comfy import enabled_templates
 from .providers import ProviderRegistry
 from .providers.comfyui import ComfyUIProvider
 from .providers.irodori import IrodoriConfig, IrodoriProvider
@@ -24,6 +26,7 @@ from .providers.irodori_http import IrodoriHTTPProvider
 from .providers.sheetsage2 import SheetSage2Config, SheetSage2Provider
 from .providers.yue2 import Yue2Config, Yue2Provider
 from .retention import RetentionStore
+from .seedvc import REQUIRED_NODES, SEEDVC_CAPABILITY, SEEDVC_PROVIDER, SEEDVC_TEMPLATE
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
@@ -52,6 +55,11 @@ class GenerationController:
         self._close_task: asyncio.Task[None] | None = None
         try:
             catalog = ModelCatalog(settings)
+            postprocess_templates = enabled_templates(settings)
+            seedvc_enabled = bool(
+                settings.seedvc_comfy_manifest
+                and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
+            )
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -60,6 +68,8 @@ class GenerationController:
                 speech_http=settings.irodori_url is not None,
                 music_enabled=settings.yue2_config is not None,
                 transcription_enabled=settings.sheetsage2_config is not None,
+                postprocess_templates=postprocess_templates,
+                seedvc_enabled=seedvc_enabled,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
             client = ComfyUIClient(settings, transport)
@@ -83,7 +93,12 @@ class GenerationController:
                 )
             )
             if {"LoadImage", "CreateVideo", "SaveVideo"} <= set(settings.declared_comfy_nodes) and (
-                {"WanImageToVideo", "WanFirstLastFrameToVideo", "MiniMaxH3ImageToVideo"}
+                {
+                    "WanImageToVideo",
+                    "WanFirstLastFrameToVideo",
+                    "MiniMaxH3ImageToVideo",
+                    "LTXVImgToVideo",
+                }
                 & set(settings.declared_comfy_nodes)
             ):
                 capabilities.register(
@@ -148,6 +163,24 @@ class GenerationController:
                         provider_id=TRANSCRIPTION_PROVIDER,
                         runtime_id="sheetsage2-cpu-v1",
                         workflow_templates=(TRANSCRIPTION_TEMPLATE,),
+                    )
+                )
+            if postprocess_templates:
+                capabilities.register(
+                    Capability(
+                        capability_id=POSTPROCESS_CAPABILITY,
+                        provider_id="comfyui",
+                        runtime_id="comfyui",
+                        workflow_templates=postprocess_templates,
+                    )
+                )
+            if seedvc_enabled:
+                capabilities.register(
+                    Capability(
+                        capability_id=SEEDVC_CAPABILITY,
+                        provider_id=SEEDVC_PROVIDER,
+                        runtime_id="comfyui",
+                        workflow_templates=(SEEDVC_TEMPLATE,),
                     )
                 )
             retention = None
