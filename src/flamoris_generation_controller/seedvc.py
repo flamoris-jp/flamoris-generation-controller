@@ -91,3 +91,48 @@ def validate_seedvc_output(data, params: SeedVCParameters, source_seconds):
     except (wave.Error, EOFError) as exc:
         raise ValueError("Invalid SeedVC output WAV") from exc
     return {"sample_rate": rate, "channels": 1, "duration_seconds": frames / rate}
+
+
+SEEDVC_TEMPLATE = "voice-convert"
+SEEDVC_PROVIDER = "seedvc"
+SEEDVC_CAPABILITY = "audio.voice.convert"
+HTTP_PROFILE = "seedvc-v1-http"
+
+
+class SeedVCRecipe(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
+
+    schema_version: Literal[12] = 12
+    template: Literal["voice-convert"] = SEEDVC_TEMPLATE
+    parameters: SeedVCParameters
+
+
+def seedvc_descriptor():
+    parameters = {}
+    roles = []
+    for name, schema in SeedVCParameters.model_json_schema()["properties"].items():
+        spec = {
+            key: value
+            for key, value in schema.items()
+            if key in {"type", "default", "minimum", "maximum", "enum"}
+        }
+        if name in {"source_audio", "reference_audio"}:
+            spec.update(type="managed_input", media_types=["audio/wav"], max_bytes=8 * 1024**2)
+            roles.append({"parameter": name, "role": name, "media_kind": "audio"})
+        parameters[name] = {**spec, "role": name, "required": "default" not in schema}
+    return {
+        "id": SEEDVC_TEMPLATE,
+        "name": "SeedVC speech / singing conversion",
+        "kind": "native",
+        "metadata_schema_version": 2,
+        "schema_version": 12,
+        "version": 1,
+        "provider_id": SEEDVC_PROVIDER,
+        "capability_id": SEEDVC_CAPABILITY,
+        "parameters": parameters,
+        "input_roles": roles,
+        "output_roles": [{"port": "audio", "role": "audio", "media_kind": "audio"}],
+        "qualification": "configured-http-contract",
+        "voice_conversion": {"profile": HTTP_PROFILE, "source_revision": UPSTREAM_REVISION},
+        "readiness": {"status": "not-attested"},
+    }

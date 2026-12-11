@@ -21,9 +21,11 @@ from .providers import ProviderRegistry
 from .providers.comfyui import ComfyUIProvider
 from .providers.irodori import IrodoriConfig, IrodoriProvider
 from .providers.irodori_http import IrodoriHTTPProvider
+from .providers.seedvc_http import SeedVCConfig, SeedVCHTTPProvider
 from .providers.sheetsage2 import SheetSage2Config, SheetSage2Provider
 from .providers.yue2 import Yue2Config, Yue2Provider
 from .retention import RetentionStore
+from .seedvc import HTTP_PROFILE, SEEDVC_CAPABILITY, SEEDVC_PROVIDER, SEEDVC_TEMPLATE
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
@@ -60,6 +62,7 @@ class GenerationController:
                 speech_http=settings.irodori_url is not None,
                 music_enabled=settings.yue2_config is not None,
                 transcription_enabled=settings.sheetsage2_config is not None,
+                seedvc_enabled=settings.seedvc_config is not None,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
             client = ComfyUIClient(settings, transport)
@@ -150,6 +153,22 @@ class GenerationController:
                         workflow_templates=(TRANSCRIPTION_TEMPLATE,),
                     )
                 )
+            seedvc = None
+            if settings.seedvc_config is not None:
+                seedvc = SeedVCHTTPProvider(
+                    SeedVCConfig.read(settings.seedvc_config),
+                    settings.output_dir / "seedvc-staging",
+                    transport=transport,
+                )
+                providers.register(seedvc)
+                capabilities.register(
+                    Capability(
+                        capability_id=SEEDVC_CAPABILITY,
+                        provider_id=SEEDVC_PROVIDER,
+                        runtime_id=HTTP_PROFILE,
+                        workflow_templates=(SEEDVC_TEMPLATE,),
+                    )
+                )
             retention = None
             maintenance = comfyui.retention()
             if maintenance is not None:
@@ -174,6 +193,9 @@ class GenerationController:
                 providers.get("irodori").managed_inputs = inputs
             if sheetsage2 is not None:
                 sheetsage2.managed_inputs = inputs
+
+            if seedvc is not None:
+                seedvc.managed_inputs = inputs
 
             self.settings = settings
             self.catalog = catalog

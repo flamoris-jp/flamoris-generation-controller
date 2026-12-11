@@ -80,6 +80,7 @@ class Settings(BaseModel):
     yue2_config: Path | None = None
     yue2_output_root: Path | None = None
     sheetsage2_config: Path | None = None
+    seedvc_config: Path | None = None
 
     env_fields: ClassVar[dict[str, str]] = {
         "COMFYUI_URL": "comfyui_url",
@@ -104,6 +105,7 @@ class Settings(BaseModel):
         "YUE2_CONFIG": "yue2_config",
         "YUE2_OUTPUT_ROOT": "yue2_output_root",
         "SHEETSAGE2_CONFIG": "sheetsage2_config",
+        "SEEDVC_CONFIG": "seedvc_config",
     }
 
     @field_validator("image_upscale_models")
