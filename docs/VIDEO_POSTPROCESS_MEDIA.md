@@ -18,3 +18,16 @@ metadata, resource admission, exact provider model and node policies, provider
 job reconciliation, audio stream preservation and verified private output
 publication. Partial iterators must never be published as successful assets.
 No provider calls, model downloads, runtime switch or GUI support in this slice.
+
+
+## Managed video intake (source slice)
+
+Controller now recognizes MP4 as a managed input through the existing upload
+and asset snapshot contracts. Uploads retain the existing 8 MiB per-file
+limit; generated snapshots retain the 64 MiB input limit. Decode verifies
+bounded CFR H.264 and optionally one AAC mono/stereo stream, exact frame grid,
+geometry and aligned decoded duration. Existing image/audio role constraints
+remain unchanged. Stored bytes and identity are verified before publication;
+the existing cancellation fence covers the decoder. This does not activate a
+video-consuming provider, expose Studio video upload UI or implement audio remux.
+Matched MCP schema/catalog and browser integration are separate work.
