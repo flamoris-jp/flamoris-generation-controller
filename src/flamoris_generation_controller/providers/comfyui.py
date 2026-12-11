@@ -1,6 +1,7 @@
 """ComfyUI implementation of the provider-neutral generation contract."""
 
 import asyncio
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -12,6 +13,13 @@ from ..image_decode import decode_image
 from ..image_upscale import contract, input_dimensions, output_item, verified_image
 from ..models import ModelCatalog
 from ..reference_comfy import IMAGE_NODES, ReferenceRecipe
+from ..seedvc import MAX_OUTPUT_BYTES, SEEDVC_CAPABILITY, SeedVCRecipe
+from ..seedvc_comfy import (
+    build_seedvc_prompt,
+    decode_seedvc_flac,
+    seedvc_output_item,
+    validate_seedvc_nodes,
+)
 from ..video import VIDEO_BYTES, owned_video_output, verify_mp4, video_parameters
 from ..workflows import (
     DeclaredRecipe,
@@ -85,6 +93,8 @@ class ComfyUIProvider:
         self._videos: dict[str, tuple[str, dict]] = {}
         self._upscales: dict[str, tuple[str, dict | None]] = {}
         self._upscale_receipts = Records(settings.output_dir, "image-upscale-receipts-v1", 16384)
+        self._seedvc_receipts = Records(settings.output_dir, "seedvc-comfy-receipts-v1", 16384)
+        self._seedvc_runs = {}
 
     def restore_image_upscale(self, recipe, job_id, execution_id):
         if not isinstance(recipe, DeclaredRecipe):
@@ -144,6 +154,8 @@ class ComfyUIProvider:
         )
 
     async def submit(self, request: GenerationRequest, job_id: str) -> ProviderJob:
+        if isinstance(request.payload, SeedVCRecipe):
+            return await self._submit_seedvc(request, job_id)
         operation = (
             "video.generate" if isinstance(request.payload, VideoRecipe) else "image.generate"
         )
@@ -183,6 +195,125 @@ class ComfyUIProvider:
         execution_id = await self.client.submit(prompt, job_id)
         self._output_nodes[execution_id] = output_node
         return ProviderJob(execution_id=execution_id)
+
+    def restore_seedvc(self, recipe, job_id, execution_id):
+        if isinstance(recipe, SeedVCRecipe):
+            self._output_nodes[execution_id] = "4"
+            self._seedvc_runs[execution_id] = (job_id, recipe)
+
+    async def _submit_seedvc(self, request, job_id):
+        from ..seedvc import REQUIRED_NODES, validate_seedvc_inputs
+
+        settings = self.client.settings
+        if (
+            request.operation != SEEDVC_CAPABILITY
+            or not settings.seedvc_comfy_manifest
+            or not REQUIRED_NODES <= set(settings.declared_comfy_nodes)
+            or self.managed_inputs is None
+            or self.input_copies is None
+            or not self.input_copies.available()
+        ):
+            raise SubmissionRejected("SeedVC ComfyUI policy or managed audio storage unavailable")
+        recipe = request.payload
+        p = recipe.parameters
+        prompt = build_seedvc_prompt(p, job_id)
+        posted = False
+        try:
+            validate_seedvc_nodes(await self.client.object_info(prompt), prompt)
+            roles = {"source_audio": p.source_audio, "reference_audio": p.reference_audio}
+            async with self.managed_inputs.stage(
+                job_id, roles, {key: {"audio/wav"} for key in roles}
+            ) as readers:
+                payloads, metadata = {}, {}
+                for role, reader in readers.items():
+                    data = bytearray()
+                    async for chunk in reader.chunks():
+                        if len(data) + len(chunk) > 8 * 1024**2:
+                            raise ValueError("SeedVC input exceeds byte limit")
+                        data.extend(chunk)
+                    payloads[role] = bytes(data)
+                    metadata[role] = dict(reader.metadata)
+                source, _ = validate_seedvc_inputs(
+                    payloads["source_audio"], payloads["reference_audio"]
+                )
+                for node, role in (("1", "source_audio"), ("2", "reference_audio")):
+                    prompt[node]["inputs"]["audio"] = self.input_copies.stage(
+                        job_id, payloads[role], "audio/wav"
+                    )
+                self._seedvc_receipts.write(
+                    job_id + ".json",
+                    {
+                        "version": 1,
+                        "job_id": job_id,
+                        "recipe": recipe.model_dump(mode="json"),
+                        "source_seconds": source["duration_seconds"],
+                        "manifest": settings.seedvc_comfy_manifest,
+                    },
+                )
+                self.input_copies.before_post(job_id)
+                posted = True
+                execution_id = await self.client.submit(prompt, job_id)
+                self.restore_seedvc(recipe, job_id, execution_id)
+                self.input_copies.bind(job_id, execution_id)
+                return ProviderJob(execution_id, metadata)
+        except BaseException as exc:
+            if not posted or isinstance(exc, SubmissionRejected):
+                try:
+                    self.input_copies.rejected(job_id)
+                except (OSError, ValueError):
+                    logger.warning("Rejected SeedVC copy requires reconciliation")
+                if isinstance(exc, Exception):
+                    raise SubmissionRejected("SeedVC input or node validation rejected") from None
+            raise
+
+    def _seedvc_receipt(self, execution_id):
+        job_id, recipe = self._seedvc_runs[execution_id]
+        receipt = self._seedvc_receipts.read(job_id + ".json")
+        if (
+            not receipt
+            or receipt.get("version") != 1
+            or receipt.get("job_id") != job_id
+            or receipt.get("recipe") != recipe.model_dump(mode="json")
+            or receipt.get("manifest") != self.client.settings.seedvc_comfy_manifest
+        ):
+            raise ProviderError("SeedVC receipt unavailable; reconcile without replay")
+        return job_id, recipe, receipt
+
+    async def _checked_seedvc(self, execution_id, raw):
+        from ..seedvc import validate_seedvc_output
+
+        if raw.get("status") != "completed":
+            return self._owned_observation(raw)
+        job_id, recipe, receipt = self._seedvc_receipt(execution_id)
+        try:
+            item = seedvc_output_item(raw, job_id)
+            with AssetFiles(self.client.settings.output_dir, job_id) as files:
+                wav = files.read("000.wav", MAX_OUTPUT_BYTES)
+            if wav is None:
+                flac = await self.client.download(item)
+                wav = decode_seedvc_flac(flac, recipe.parameters, receipt["source_seconds"])
+            meta = validate_seedvc_output(wav, recipe.parameters, receipt["source_seconds"])
+            verified = {**meta, "sha256": hashlib.sha256(wav).hexdigest()}
+            if receipt.get("output") is not None and receipt["output"] != verified:
+                raise ValueError("SeedVC output identity changed")
+        except (ValueError, KeyError, TypeError, OutputPayloadInvalid):
+            return JobSnapshot(status="failed", error={"code": "seedvc_output_invalid"})
+        with AssetFiles(self.client.settings.output_dir, job_id) as files:
+            if files.size("000.wav") is None:
+                files.write("000.wav", wav, replace=False)
+            fd = os.open("000.wav", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=files.fd)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        self._seedvc_receipts.write(job_id + ".json", {**receipt, "output": verified})
+        return JobSnapshot(
+            status="completed",
+            outputs=(
+                ProviderOutput("000", "voice.wav", "audio", "audio/wav", OutputRole("audio", "audio")),
+            ),
+            metadata={"audio": meta, "result_validation": "passed"},
+        )
 
     async def _submit_reference(self, recipe, prompt, job_id):
         if (
@@ -328,6 +459,8 @@ class ComfyUIProvider:
         return await self._checked_snapshot(execution_id, raw)
 
     async def _checked_snapshot(self, execution_id, raw):
+        if execution_id in self._seedvc_runs:
+            return await self._checked_seedvc(execution_id, raw)
         upscale = self._upscales.get(execution_id)
         if upscale is None or raw.get("status") != "completed":
             return self._normalize(execution_id, raw)
@@ -416,6 +549,18 @@ class ComfyUIProvider:
         return self._owned_observation(raw)
 
     async def materialize(self, execution_id: str, output_id: str) -> bytes:
+        if execution_id in self._seedvc_runs:
+            job_id, _recipe, receipt = self._seedvc_receipt(execution_id)
+            if output_id != "000":
+                raise ProviderError("Unknown SeedVC output")
+            with AssetFiles(self.client.settings.output_dir, job_id, create=False) as files:
+                data = files.read("000.wav", MAX_OUTPUT_BYTES)
+            if (
+                data is None
+                or hashlib.sha256(data).hexdigest() != receipt.get("output", {}).get("sha256")
+            ):
+                raise ProviderError("Verified SeedVC output unavailable")
+            return data
         if execution_id in self._upscales:
             job_id, expected = self._upscales[execution_id]
             if expected is None or output_id != "000":
@@ -447,7 +592,7 @@ class ComfyUIProvider:
     async def stream_output(self, execution_id: str, output_id: str):
         from contextlib import aclosing
 
-        if execution_id in self._upscales:
+        if execution_id in self._upscales or execution_id in self._seedvc_runs:
             data = await self.materialize(execution_id, output_id)
             from ..transfers import CHUNK_BYTES
 

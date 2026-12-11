@@ -268,7 +268,7 @@ class ComfyUIClient:
             for node_id, node in item.get("outputs", {}).items():
                 if not isinstance(node_id, str) or not isinstance(node, dict):
                     raise ValueError
-                for image in node.get("images", []):
+                for image in [*node.get("images", []), *node.get("audio", [])]:
                     filename = model_name(image["filename"])
                     if "/" in filename or image.get("type") != "output":
                         raise ValueError

@@ -19,6 +19,13 @@ from .music import (
     music_descriptor,
     music_profile,
 )
+from .seedvc import (
+    SEEDVC_CAPABILITY,
+    SEEDVC_PROVIDER,
+    SEEDVC_TEMPLATE,
+    SeedVCRecipe,
+    seedvc_descriptor,
+)
 from .speech import (
     SPEECH_CAPABILITY,
     SPEECH_PROVIDER,
@@ -167,8 +174,9 @@ AnyRecipe = (
     | SpeechRecipe
     | MusicRecipe
     | TranscriptionRecipe
+    | SeedVCRecipe
 )
-NATIVE_RECIPES = (SpeechRecipe, MusicRecipe, TranscriptionRecipe)
+NATIVE_RECIPES = (SpeechRecipe, MusicRecipe, TranscriptionRecipe, SeedVCRecipe)
 
 
 def builtin_descriptors() -> list[dict]:
@@ -350,6 +358,7 @@ class WorkflowStore:
         speech_http=False,
         music_enabled=False,
         transcription_enabled=False,
+        seedvc_enabled=False,
         declared_comfy_nodes=(),
     ):
         self.catalog = catalog
@@ -359,6 +368,7 @@ class WorkflowStore:
         self.speech_http = speech_http
         self.music_enabled = music_enabled
         self.transcription_enabled = transcription_enabled
+        self.seedvc_enabled = seedvc_enabled
         from .registered_comfy import ComfyDefinitions
 
         self.definitions = ComfyDefinitions(
@@ -397,6 +407,7 @@ class WorkflowStore:
             ),
             MUSIC_TEMPLATE: (self.music_enabled, MusicRecipe),
             TRANSCRIPTION_TEMPLATE: (self.transcription_enabled, TranscriptionRecipe),
+            SEEDVC_TEMPLATE: (self.seedvc_enabled, SeedVCRecipe),
         }
         if registered:
             recipe = self.definitions.build(template, parameters)
@@ -475,6 +486,7 @@ class WorkflowStore:
             9: (self.speech_enabled and self.speech_http, ReferenceSpeechRecipe),
             5: (self.music_enabled, MusicRecipe),
             6: (self.transcription_enabled, TranscriptionRecipe),
+            12: (self.seedvc_enabled, SeedVCRecipe),
         }
         if schema in native:
             enabled, recipe_type = native[schema]
@@ -491,6 +503,7 @@ class WorkflowStore:
                 ReferenceSpeechRecipe: self.speech_enabled and self.speech_http,
                 MusicRecipe: self.music_enabled,
                 TranscriptionRecipe: self.transcription_enabled,
+                SeedVCRecipe: self.seedvc_enabled,
             }[type(recipe)]
             if not enabled:
                 raise ValueError("Native recipe is disabled")
@@ -526,6 +539,7 @@ class WorkflowStore:
                 ReferenceSpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
                 MusicRecipe: (MUSIC_PROVIDER, MUSIC_CAPABILITY),
                 TranscriptionRecipe: (TRANSCRIPTION_PROVIDER, TRANSCRIPTION_CAPABILITY),
+                SeedVCRecipe: (SEEDVC_PROVIDER, SEEDVC_CAPABILITY),
             }[type(recipe)]
         if isinstance(recipe, VideoRecipe):
             return "comfyui", "video.generate"
@@ -550,6 +564,8 @@ class WorkflowStore:
             descriptors.append(music_descriptor())
         if self.transcription_enabled:
             descriptors.append(transcription_descriptor())
+        if self.seedvc_enabled:
+            descriptors.append(seedvc_descriptor())
         saved = []
         for path in sorted(self.directory.glob("*.json")):
             if re.fullmatch(r"[0-9a-f]{32}", path.stem) and not path.is_symlink():
