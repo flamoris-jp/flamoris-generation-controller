@@ -181,9 +181,7 @@ def test_ltx_registration_build_and_restart(settings):
         "Synthetic LTX I2V", graph, declaration=raw, node_specs=info
     )
     assert definition["video"]["profile"] == "ltx-video-v1"
-    built = store.build(
-        definition["id"], {"start_image": "a" * 32, "fps": 16, "frames": 49}
-    )
+    built = store.build(definition["id"], {"start_image": "a" * 32, "fps": 16, "frames": 49})
     assert built["prompt"]["3"]["inputs"]["frame_rate"] == 16
     assert built["prompt"]["10"]["inputs"]["fps"] == 16
     store.save(built["workflow_id"])
