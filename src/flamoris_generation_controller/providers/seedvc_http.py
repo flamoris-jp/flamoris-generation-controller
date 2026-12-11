@@ -153,7 +153,7 @@ class SeedVCHTTPProvider:
                 ):
                     raise ValueError("SeedVC response exceeds byte limit")
                 content = bytearray()
-                async for chunk in response.aiter_raw():
+                async for chunk in response.aiter_bytes(chunk_size=65536):
                     if len(content) + len(chunk) > limit:
                         raise ValueError("SeedVC response exceeds byte limit")
                     content.extend(chunk)
