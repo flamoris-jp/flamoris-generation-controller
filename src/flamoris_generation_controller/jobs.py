@@ -190,7 +190,7 @@ class JobStore:
                     if (
                         metadata.get("source_kind") != "upload"
                         or record["mime_type"]
-                        not in {"image/png", "image/jpeg", "image/webp", "audio/wav"}
+                        not in {"image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"}
                         or type(record["size_bytes"]) is not int
                         or not 1 <= record["size_bytes"] <= 8 * 1024**2
                     ):
@@ -202,7 +202,7 @@ class JobStore:
                     not isinstance(record["sha256"], str)
                     or not re.fullmatch(r"[a-f0-9]{64}", record["sha256"])
                     or record["mime_type"]
-                    not in {"image/png", "image/jpeg", "image/webp", "audio/wav"}
+                    not in {"image/png", "image/jpeg", "image/webp", "audio/wav", "video/mp4"}
                     or type(record["size_bytes"]) is not int
                     or not 1 <= record["size_bytes"] <= 64 * 1024**2
                 ):

@@ -7,6 +7,7 @@ import pytest
 from test_video import mp4
 
 from flamoris_generation_controller.contracts import CallerContext
+from flamoris_generation_controller.jobs import JobStore
 from flamoris_generation_controller.runtime import GenerationController
 from flamoris_generation_controller.video_input import validate_video_input
 
@@ -65,6 +66,10 @@ async def test_managed_video_upload_and_image_role_rejection(settings):
         assert result["mime_type"] == "video/mp4"
         assert result["media_kind"] == "video"
         assert result["sha256"] == digest
+        recorded = JobStore._managed_input_metadata({"source_video": result})["source_video"]
+        assert recorded["mime_type"] == "video/mp4"
+        assert recorded["sha256"] == digest
+        assert recorded["source_kind"] == "upload"
         assert result == await controller.invoke("inputs.get", {"input_id": key}, context=context)
         # Staging keeps its original type-specific checks. Use a synthetic reservation.
         controller.jobs._active_job_id = "b" * 32
@@ -78,3 +83,20 @@ async def test_managed_video_upload_and_image_role_rejection(settings):
             controller.jobs._active_job_id = None
     finally:
         await controller.close()
+
+
+def test_video_job_provenance_retains_snapshot_identity():
+    metadata = {
+        "input_id": "a" * 32,
+        "source_asset_id": "b" * 32 + ":000",
+        "sha256": "c" * 64,
+        "mime_type": "video/mp4",
+        "size_bytes": 16 * 1024**2,
+    }
+    assert JobStore._managed_input_metadata({"source_video": metadata}) == {
+        "source_video": metadata
+    }
+    with pytest.raises(ValueError):
+        JobStore._managed_input_metadata(
+            {"source_video": {**metadata, "source_asset_id": None, "source_kind": "upload"}}
+        )
