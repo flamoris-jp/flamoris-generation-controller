@@ -13,7 +13,7 @@ from .declared_comfy import widget, widget_definition
 from .video import owned_video_output, video_node_specs
 from .video_input import MAX_VIDEO_INPUT_BYTES, validate_video_input
 from .video_postprocess import Clip, pad_rife_frame, rife_plan, seedvr2_output
-from .video_remux import preserve_original_audio
+from .video_remux import audio_packet_manifest, preserve_original_audio
 
 CAPABILITY = "video.postprocess"
 RIFE_TEMPLATE = "video-interpolate"
@@ -215,44 +215,45 @@ def build_prompt(recipe, job_id, source, output):
         )
         frames = ["6", 0]
     else:
-        graph.update({
-            "3": node(
-                "SeedVR2LoadDiTModel",
-                model="seedvr2_ema_3b_fp16.safetensors",
-                device="cuda:0",
-                offload_device="cpu",
-                blocks_to_swap=32,
-                swap_io_components=True,
-                cache_model=False,
-                attention_mode="sdpa",
-            ),
-            "4": node(
-                "SeedVR2LoadVAEModel",
-                model="ema_vae_fp16.safetensors",
-                device="cuda:0",
-                offload_device="cpu",
-                cache_model=False,
-                encode_tiled=True,
-                encode_tile_size=256,
-                encode_tile_overlap=64,
-                decode_tiled=True,
-                decode_tile_size=256,
-                decode_tile_overlap=64,
-            ),
-            "5": node(
-                "SeedVR2VideoUpscaler",
-                image=["2", 0],
-                dit=["3", 0],
-                vae=["4", 0],
-                seed=recipe.parameters.seed,
-                resolution=min(output.width, output.height),
-                max_resolution=max(output.width, output.height),
-                batch_size=5,
-                uniform_batch_size=True,
-                color_correction="wavelet",
-                offload_device="cpu",
-                enable_debug=False,
-            ),
+        graph.update(
+            {
+                "3": node(
+                    "SeedVR2LoadDiTModel",
+                    model="seedvr2_ema_3b_fp16.safetensors",
+                    device="cuda:0",
+                    offload_device="cpu",
+                    blocks_to_swap=32,
+                    swap_io_components=True,
+                    cache_model=False,
+                    attention_mode="sdpa",
+                ),
+                "4": node(
+                    "SeedVR2LoadVAEModel",
+                    model="ema_vae_fp16.safetensors",
+                    device="cuda:0",
+                    offload_device="cpu",
+                    cache_model=False,
+                    encode_tiled=True,
+                    encode_tile_size=256,
+                    encode_tile_overlap=64,
+                    decode_tiled=True,
+                    decode_tile_size=256,
+                    decode_tile_overlap=64,
+                ),
+                "5": node(
+                    "SeedVR2VideoUpscaler",
+                    image=["2", 0],
+                    dit=["3", 0],
+                    vae=["4", 0],
+                    seed=recipe.parameters.seed,
+                    resolution=min(output.width, output.height),
+                    max_resolution=max(output.width, output.height),
+                    batch_size=5,
+                    uniform_batch_size=True,
+                    color_correction="wavelet",
+                    offload_device="cpu",
+                    enable_debug=False,
+                ),
             }
         )
         frames = ["5", 0]
@@ -288,10 +289,9 @@ def validate_installed(graph, specs):
         required = spec["input"].get("required", {})
         optional = spec["input"].get("optional", {})
         fields = {**required, **optional}
-        if (
-            not set(required) <= set(node["inputs"]) <= set(fields)
-            or bool(spec.get("output_node")) != (node_id == "9")
-        ):
+        if not set(required) <= set(node["inputs"]) <= set(fields) or bool(
+            spec.get("output_node")
+        ) != (node_id == "9"):
             raise ValueError("Postprocess node interface changed")
         for name, value in node["inputs"].items():
             definition = fields[name]
@@ -326,3 +326,18 @@ def finalize(source_data, provider_data, source, output):
     if validate_video_input(provider_data) != expected or output.duration != source.duration:
         raise ValueError("Provider clip does not match expected geometry, count or duration")
     return preserve_original_audio(source_data, provider_data)
+
+
+def verify_final(source_data, data, output):
+    source_meta = validate_video_input(source_data)
+    expected = {
+        "width": output.width,
+        "height": output.height,
+        "fps": output.fps,
+        "frames": output.frames,
+        "has_audio": source_meta["has_audio"],
+    }
+    if validate_video_input(data) != expected:
+        raise ValueError("Final postprocess geometry or audio does not match")
+    if expected["has_audio"] and audio_packet_manifest(data) != audio_packet_manifest(source_data):
+        raise ValueError("Final postprocess audio packet identity changed")

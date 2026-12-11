@@ -319,6 +319,7 @@ class ComfyUIProvider:
             if data is None:
                 candidate = await self.client.download(item)
                 data = post.finalize(source_data, candidate, source, output)
+            post.verify_final(source_data, data, output)
             verified = {
                 "sha256": hashlib.sha256(data).hexdigest(),
                 "width": output.width,
