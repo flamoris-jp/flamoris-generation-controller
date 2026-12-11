@@ -95,6 +95,9 @@ def decode_seedvc_flac(data, params, source_seconds):
             av.open(io.BytesIO(data), mode="r", format="flac") as container,
             wave.open(result, "wb") as wav,
         ):
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
             streams = list(container.streams)
             if (
                 len(streams) != 1
@@ -104,9 +107,6 @@ def decode_seedvc_flac(data, params, source_seconds):
                 or streams[0].codec_context.channels != 1
             ):
                 raise ValueError("SeedVC FLAC stream does not match its profile")
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(rate)
             resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
             for frame in container.decode(streams[0]):
                 if frame.sample_rate != rate or len(frame.layout.channels) != 1:
