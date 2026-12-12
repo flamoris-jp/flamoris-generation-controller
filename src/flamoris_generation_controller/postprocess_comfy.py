@@ -268,6 +268,22 @@ def build_prompt(recipe, job_id, source, output):
     return graph
 
 
+def _video_file_selector(definition):
+    """Accept an empty native upload selector before the managed file is copied."""
+    if (
+        isinstance(definition, list)
+        and len(definition) == 2
+        and definition[0] == "COMBO"
+        and isinstance(definition[1], dict)
+        and definition[1].get("options") == []
+        and definition[1].get("video_upload") is True
+    ):
+        definition = ["COMBO", {**definition[1], "options": ["$source_video"]}]
+    kind, _ = widget_definition(definition)
+    if not isinstance(kind, list):
+        raise ValueError("LoadVideo file selector changed")
+
+
 def validate_installed(graph, specs):
     """Validate exact fixed graph against live interfaces; no caller graph accepted."""
     if set(specs) != {node["class_type"] for node in graph.values()}:
@@ -300,9 +316,7 @@ def validate_installed(graph, specs):
                 if definition[0] != upstream:
                     raise ValueError("Postprocess typed connection changed")
             elif cls == "LoadVideo":
-                kind, _ = widget_definition(definition)
-                if not isinstance(kind, list):
-                    raise ValueError("LoadVideo file selector changed")
+                _video_file_selector(definition)
             else:
                 widget(value, definition, where=f"{cls}.{name}")
 

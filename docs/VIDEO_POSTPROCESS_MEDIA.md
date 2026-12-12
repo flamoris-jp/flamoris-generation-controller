@@ -71,3 +71,10 @@ The graph assumes exact ordered native video decoding, RIFE 2N-1 behavior and
 SeedVR2 frame ordering; source tests do not qualify the installed models.
 Live acceptance includes the RIFE checkpoint loader fix, 1080p padded path,
 audio packet equality and qualitative SeedVR2 spatial/temporal fidelity.
+
+
+Native LoadVideo may advertise a static single-select video-upload COMBO with no
+current file choices. The fixed postprocess validator accepts this empty selector
+because managed video copies are staged after metadata validation. This exception
+is confined to the fixed LoadVideo input; remote, dynamic or multiselect choices
+and empty model selectors are not enabled.

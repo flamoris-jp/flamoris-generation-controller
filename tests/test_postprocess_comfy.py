@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from copy import deepcopy
 
 import av
 import httpx
@@ -20,6 +21,7 @@ from flamoris_generation_controller.postprocess_comfy import (
     finalize,
     prepare_provider_input,
     target_clip,
+    validate_installed,
 )
 from flamoris_generation_controller.providers.base import SubmissionUnknown
 from flamoris_generation_controller.runtime import GenerationController
@@ -128,6 +130,55 @@ def fixture_specs(recipe, source, target):
     return result
 
 
+@pytest.mark.parametrize("family", ["rife", "seedvr2"])
+@pytest.mark.parametrize(
+    "selector",
+    [
+        [["fixture.mp4"]],
+        ["COMBO", {"options": [], "video_upload": True, "multiselect": False}],
+        ["COMBO", {"options": ["fixture.mp4"], "video_upload": True}],
+    ],
+)
+def test_postprocess_file_selector_before_managed_copy(family, selector):
+    source = Clip(64, 64, 24, 2)
+    recipe = (
+        RifeRecipe(parameters={"source_video": "a" * 32})
+        if family == "rife"
+        else SeedVRRecipe(parameters={"source_video": "a" * 32, "width": 128, "height": 128})
+    )
+    target = target_clip(recipe, source)
+    graph = build_prompt(recipe, "b" * 32, source, target)
+    specs = fixture_specs(recipe, source, target)
+    specs["LoadVideo"]["input"]["required"]["file"] = deepcopy(selector)
+    original = deepcopy(specs)
+    validate_installed(graph, specs)
+    assert specs == original
+    assert graph["1"]["inputs"]["file"] == "$source_video"
+
+
+@pytest.mark.parametrize(
+    "selector",
+    [
+        ["STRING"],
+        ["COMFY_DYNAMICCOMBO_V3", {"options": []}],
+        ["COMBO", {"options": []}],
+        ["COMBO", {"options": [], "video_upload": False}],
+        ["COMBO", {"options": [], "video_upload": True, "multiselect": True}],
+        ["COMBO", {"options": [], "video_upload": True, "remote": {"route": "/files"}}],
+        ["COMBO", {"options": [], "video_upload": True, "multi_select": False}],
+    ],
+)
+def test_postprocess_file_selector_rejects_unsupported_contract(selector):
+    source = Clip(64, 64, 24, 2)
+    recipe = RifeRecipe(parameters={"source_video": "a" * 32})
+    target = target_clip(recipe, source)
+    graph = build_prompt(recipe, "b" * 32, source, target)
+    specs = fixture_specs(recipe, source, target)
+    specs["LoadVideo"]["input"]["required"]["file"] = selector
+    with pytest.raises(ValueError):
+        validate_installed(graph, specs)
+
+
 @pytest.mark.parametrize("outcome", ["completed", "unknown"])
 async def test_rife_shared_job_restart_and_transfer(settings, tmp_path, outcome):
     source_data = mp4(frames=24, fps=24)
@@ -135,6 +186,10 @@ async def test_rife_shared_job_restart_and_transfer(settings, tmp_path, outcome)
     source = clip_from(source_data)
     recipe = RifeRecipe(parameters={"source_video": "a" * 32})
     specs = fixture_specs(recipe, source, target_clip(recipe, source))
+    specs["LoadVideo"]["input"]["required"]["file"] = [
+        "COMBO",
+        {"options": [], "video_upload": True, "multiselect": False},
+    ]
     shared = tmp_path / "shared"
     shared.mkdir()
     settings = settings.model_copy(
