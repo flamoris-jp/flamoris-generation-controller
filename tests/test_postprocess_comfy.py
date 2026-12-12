@@ -9,10 +9,13 @@ from copy import deepcopy
 import av
 import httpx
 import pytest
+from flamoris_generation_controller.jobs import GenerationBusyError
+from flamoris_generation_controller.providers.base import SubmissionUnknown
+from flamoris_generation_controller.runtime import GenerationController
+from flamoris_generation_controller.video_postprocess import Clip
 from PIL import Image
 from test_video import mp4
 
-from flamoris_generation_controller.jobs import GenerationBusyError
 from flamoris_generation_controller.postprocess_comfy import (
     RifeRecipe,
     SeedVRRecipe,
@@ -23,9 +26,6 @@ from flamoris_generation_controller.postprocess_comfy import (
     target_clip,
     validate_installed,
 )
-from flamoris_generation_controller.providers.base import SubmissionUnknown
-from flamoris_generation_controller.runtime import GenerationController
-from flamoris_generation_controller.video_postprocess import Clip
 
 
 def test_rife_graph_and_duration():
