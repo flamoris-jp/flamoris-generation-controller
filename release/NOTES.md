@@ -1,3 +1,9 @@
+# flamoris-generation-controller 1.6.1
+
+Fix fixed SeedVR2/RIFE preflight when native LoadVideo has an empty upload selector before the Controller copies the managed video. Accept only the static single-select video-upload contract; remote, dynamic and multiselect widgets remain rejected. Image declarations and model choices keep their existing checks.
+
+Synthetic tests cover both fixed profiles, rejection cases, metadata immutability and shared-job completion/unknown restart behavior. No model installation, policy changes or live GPU qualification is performed by this patch.
+
 # flamoris-generation-controller 1.6.0
 
 Adds opt-in native ComfyUI YuE2 composition and music generation alongside LTX-Video, SeedVR2, RIFE and SeedVC. Schema-15 recipes expose 25 validated parameters, independent stage seeds and provided/edited or absent ABC. Fixed graphs, pinned operator node/checkpoint identities, bounded ABC/WAV/metadata assets and existing single-authority restart/unknown/no-replay protections are retained. Existing schema-5 YuE2 stays available.
