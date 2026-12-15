@@ -1,3 +1,24 @@
+# flamoris-generation-controller 2.0.0
+
+**Breaking change.** The standalone YuE2 HTTP provider, `music-generate` template,
+schema-5 execution and secondary output publisher have been removed. Integrations
+using the old Python modules, settings or template must migrate before upgrading.
+
+Use the [ComfyUI music profile](https://github.com/flamoris-jp/flamoris-generation-controller/blob/v2.0.0/docs/YUE2_NATIVE_MUSIC.md)
+for `music-compose` and `music-native-generate` (schema 15). SheetSage2 transcription
+remains independent. No model, node or runtime is enabled by the package.
+
+Before upgrading, settle outstanding jobs and retrieve any provider-only outputs
+with the previous compatible version. Preserve stored files and journals.
+Retired recipe IDs stay visible and materialized archives remain readable.
+Unresolved legacy work continues to reserve capacity without replay. The package
+does not convert old recipes or delete their media.
+
+The wheel and source distribution are accompanied by SHA256SUMS.
+
+<details>
+<summary>Historical release notes through 1.6.1</summary>
+
 # flamoris-generation-controller 1.6.1
 
 Fix fixed SeedVR2/RIFE preflight when native LoadVideo has an empty upload selector before the Controller copies the managed video. Accept only the static single-select video-upload contract; remote, dynamic and multiselect widgets remain rejected. Image declarations and model choices keep their existing checks.
@@ -42,3 +63,5 @@ Add bounded Wan I2V/FLF2V declarations through the existing ComfyUI provider, ma
 # flamoris-generation-controller 1.1.1
 
 Fix declarative graph registration for ComfyUI V3 static COMBO widgets, including the Qwen reference method. Preserve installed choice validation, saved definition identity and existing legacy choices. Dynamic/remote/multiselect COMBO widgets remain unsupported. No schema, external tool, storage or ownership changes.
+
+</details>

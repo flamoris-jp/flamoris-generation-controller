@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+**2.0.0 removes standalone YuE2 execution.** Review the [migration steps](docs/YUE2_NATIVE_MUSIC.md#standalone-migration) before upgrading. ComfyUI composition and music generation keep their schema-15 templates.
+
 Version 1.6.0 adds [native ComfyUI YuE2 composition and music](docs/YUE2_NATIVE_MUSIC.md), alongside the existing LTX/SeedVR2/RIFE/SeedVC profiles. Native YuE2 remains opt-in; operator model/node approval and real GPU/browser acceptance are separate.
 
 Controller 1.4.0 adds [bounded Real-ESRGAN single-image enlargement](docs/IMAGE_UPSCALE.md)

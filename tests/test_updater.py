@@ -2,6 +2,7 @@ import pytest
 from flamoris_update_core.errors import UpdateError
 from flamoris_update_core.resources import TreeBinding, TreeResource
 
+from flamoris_generation_controller import __version__
 from flamoris_generation_controller.durable import Records
 from flamoris_generation_controller.updater import SCHEMAS, inspect_domain
 
@@ -55,6 +56,7 @@ def test_publish_target_matches_package_version():
 
     root = Path(__file__).parents[1]
     version = re.search(r'^version = "([^\"]+)"', (root / "pyproject.toml").read_text(), re.M)[1]
+    assert version == __version__
     workflow = (root / ".github/workflows/publish-package.yml").read_text()
     assert f"gh release create v{version} " in workflow
     assert f"git/ref/tags/v{version}'" in workflow
