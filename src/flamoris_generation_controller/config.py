@@ -4,7 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
@@ -53,6 +53,9 @@ class UpscaleModelApproval(BaseModel):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+MonthlyCalls = Annotated[int, Field(ge=0, le=10000)] | Literal["unlimited"]
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -88,8 +91,8 @@ class Settings(BaseModel):
 
     nano_key_file: Path | None = None
     nano_api_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
-    omni_monthly_calls: int = Field(default=0, ge=0, le=10000)
-    nano_monthly_calls: int = Field(default=0, ge=0, le=10000)
+    omni_monthly_calls: MonthlyCalls = 0
+    nano_monthly_calls: MonthlyCalls = 0
 
     env_fields: ClassVar[dict[str, str]] = {
         "NANO_KEY_FILE": "nano_key_file",

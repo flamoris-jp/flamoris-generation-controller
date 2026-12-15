@@ -11,7 +11,13 @@ from .authority import Authority
 from .capabilities import Capability, CapabilityRegistry
 from .comfyui import ComfyUIClient
 from .config import Settings
-from .contracts import INTERNAL_OPERATIONS, OPERATIONS, AssetContent, CallerContext, ControllerError
+from .contracts import (
+    INTERNAL_OPERATIONS,
+    OPERATIONS,
+    AssetContent,
+    CallerContext,
+    ControllerError,
+)
 from .input_uploads import InputUploads
 from .inputs import ManagedInputs
 from .jobs import JobStore
@@ -49,7 +55,10 @@ from .yue2_native import NativeMusicConfig
 
 class GenerationController:
     def __init__(
-        self, settings: Settings | None = None, *, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        settings: Settings | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         settings = settings or Settings.from_env()
         self.owner = Authority(settings.output_dir)
@@ -75,8 +84,8 @@ class GenerationController:
                 and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
             )
             gemini_configured = bool(settings.nano_key_file or settings.nano_api_key)
-            nano_enabled = gemini_configured and settings.nano_monthly_calls > 0
-            omni_enabled = gemini_configured and settings.omni_monthly_calls > 0
+            nano_enabled = gemini_configured and settings.nano_monthly_calls != 0
+            omni_enabled = gemini_configured and settings.omni_monthly_calls != 0
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -103,7 +112,11 @@ class GenerationController:
                     capability_id="image.generate",
                     provider_id="comfyui",
                     runtime_id="janku",
-                    workflow_templates=("text-to-image", "text-to-image-lora", "registered-comfy"),
+                    workflow_templates=(
+                        "text-to-image",
+                        "text-to-image-lora",
+                        "registered-comfy",
+                    ),
                 )
             ]
             if {"LoadImage", "CreateVideo", "SaveVideo"} <= set(settings.declared_comfy_nodes) and (
@@ -166,7 +179,9 @@ class GenerationController:
             if native_music_config is not None:
                 providers.register(NativeMusicProvider(client, catalog, native_music_config))
                 for template, operation in zip(
-                    NATIVE_MUSIC_TEMPLATES, ("music.compose", "music.native.generate"), strict=True
+                    NATIVE_MUSIC_TEMPLATES,
+                    ("music.compose", "music.native.generate"),
+                    strict=True,
                 ):
                     capabilities.register(
                         Capability(
@@ -221,7 +236,9 @@ class GenerationController:
             jobs = JobStore(workflows, providers, capabilities, settings.output_dir, retention)
 
             transfers = AssetTransfers(
-                jobs, max_bytes=settings.transfer_max_bytes, disk_bytes=settings.transfer_disk_bytes
+                jobs,
+                max_bytes=settings.transfer_max_bytes,
+                disk_bytes=settings.transfer_disk_bytes,
             )
 
             inputs = ManagedInputs(transfers, settings.output_dir / "managed-inputs")
@@ -280,7 +297,10 @@ class GenerationController:
         return {
             "healthy": True,
             "version": __version__,
-            "deployment": {"reservation_scope": "process", "single_instance_required": True},
+            "deployment": {
+                "reservation_scope": "process",
+                "single_instance_required": True,
+            },
             "controller": {"api_version": 1, "authority_lock": "output-root"},
             **self.jobs.activity(),
             "providers": provider_health,

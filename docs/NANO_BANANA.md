@@ -4,8 +4,9 @@ Optional paid image route on the shared Controller. Existing ComfyUI routes stay
 Choose exactly one credential source. Set FLAMORIS_NANO_KEY_FILE to an operator-only
 secret file outside managed content, or set FLAMORIS_NANO_API_KEY in a protected
 service environment. Docker administrators can inspect container variables.
-Set FLAMORIS_NANO_MONTHLY_CALLS to 1–10000 to enable images. Video has an independent
-limit. Recreate the service after environment changes. No endpoint overrides.
+Set FLAMORIS_NANO_MONTHLY_CALLS and FLAMORIS_OMNI_MONTHLY_CALLS independently.
+Use `unlimited` for no local monthly cap, 0 (default) to disable a route, or
+1–10000 for a monthly attempt limit. Recreate the service after environment changes. No endpoint overrides.
 Only enable on a trusted service whose generation callers are authorized to spend
 and transfer prompts and references to Google. Health reports configuration,
 not key validity. A non-generating GET of /v1beta/models/gemini-nano-banana-3
@@ -24,7 +25,7 @@ References are up to four previously authorized managed image IDs, each at most
 The Interactions request disables storage. Google service terms still apply.
 The result is one managed PNG. No separate external storage export is performed.
 
-Attempt counts persist per output root and UTC month, including rejected or
+For capped routes, attempt counts persist per output root and UTC month, including rejected or
 uncertain attempts. They are not invoice totals. Configure billing limits separately.
 Cancellation after dispatch only observes status. Do not retry an unknown job.
 Keep configuration and credentials available until active jobs are reconciled.

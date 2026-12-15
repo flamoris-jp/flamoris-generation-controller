@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import re
@@ -131,7 +132,7 @@ class NanoProvider:
         self.root = settings.output_dir
         self.limit = self.monthly_limit(settings)
         if (settings.nano_key_file is None) == (settings.nano_api_key is None) or not self.limit:
-            raise ValueError("Configure one Gemini credential and a positive monthly call limit")
+            raise ValueError("Configure one Gemini credential and an enabled Google route")
         if settings.nano_key_file is not None:
             with settings.nano_key_file.open("rb") as key_file:
                 key = key_file.read(1025).strip()
@@ -153,8 +154,15 @@ class NanoProvider:
         with AssetFiles(self.root, self.usage) as files:
             raw = files.read(name, 2 * 1024**2)
             entries = json.loads(raw) if raw is not None else []
-            if type(entries) is not list or len(entries) >= self.limit or job_id in entries:
-                raise SubmissionRejected("Monthly Gemini attempt limit or duplicate job")
+            # Keep duplicate protection without accumulating an unbounded monthly JSON list.
+            marker = "sent-" + hashlib.sha256(job_id.encode()).hexdigest()
+            if type(entries) is not list or job_id in entries or files.size(marker) is not None:
+                raise SubmissionRejected("Invalid Gemini journal or duplicate job")
+            if self.limit == "unlimited":
+                files.write(marker, b"", replace=False)
+                return
+            if len(entries) >= self.limit:
+                raise SubmissionRejected("Monthly Gemini attempt limit")
             files.write(name, json.dumps([*entries, job_id]).encode())
 
     async def submit(self, request, job_id):
@@ -189,7 +197,7 @@ class NanoProvider:
                         )
             self.reserve(job_id)
         except Exception:
-            raise SubmissionRejected("Check Gemini references and monthly call limit") from None
+            raise SubmissionRejected("Check Gemini references and submission status") from None
         self.tasks[job_id] = asyncio.create_task(self.generate(job_id, parts, p))
         return ProviderJob(job_id, metadata)
 
