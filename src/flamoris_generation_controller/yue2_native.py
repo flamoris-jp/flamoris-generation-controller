@@ -1,4 +1,4 @@
-"""Opt-in native music recipes. Existing schema-5 YuE2 remains independent."""
+"""Opt-in ComfyUI music recipes for composition and generation."""
 
 import hashlib
 from pathlib import Path

@@ -6,7 +6,7 @@ Parent: [AI #18](https://github.com/flamoris-jp/flamoris-ai/issues/18). Local sc
 
 - Intelligence #12, Agent #40 and Studio #63 implemented the internal Intelligence/Agent non-MCP paths.
 - Generation #69/#70 and matched Studio/Hub/Runtime changes retired custom definition registration/versioning, qualification, v3 composition and the Runtime-delegation bridge. Their source deletion is complete and is not repeated or transferred here.
-- The two schema-1 builtin ComfyUI templates and configured schema-4 Speech, schema-5 Music and schema-6 transcription recipes remain. Their recipe/provider/job/input/asset domain now belongs to Controller. The facade hosts one shared runtime; Studio calls its authenticated HTTP API.
+- The two schema-1 builtin ComfyUI templates and configured schema-4 Speech and schema-6 transcription recipes remain. [ComfyUI music](YUE2_NATIVE_MUSIC.md) uses schema 15. Schema 5 stays on disk with its original ID and cannot be executed. Their recipe/provider/job/input/asset domain now belongs to Controller. The facade hosts one shared runtime; Studio calls its authenticated HTTP API.
 
 The new ownership work reuses this retained domain. It does not reinstate the retired subsystem. See the [retirement contract](https://github.com/flamoris-jp/flamoris-generation-mcp/blob/main/docs/LEGACY_RETIREMENT.md) and [AI progress](https://github.com/flamoris-jp/flamoris-ai/blob/main/PROGRESS.md) for accepted source and operational status.
 
@@ -16,7 +16,7 @@ Controller #7 and matched Generation #72 / Hub #39 add the bounded
 [registration profile](COMFY_REGISTRATION.md) after this extraction baseline.
 The current catalogs expose 25 operations. New immutable definitions live in
 `FLAMORIS_WORKFLOW_DIR/comfy-definitions-v1` and built recipes use schema 7;
-original schema 1/4/5/6 files keep their identities. Reference execution requires
+original files keep their identities, including retired schema 5. Reference execution requires
 the configured shared `COMFYUI_INPUT_ROOT` and protects copies with the same
 lease/reservation authority. Drain or reconcile schema-7 jobs and protected copies
 before rollback to an older binary; preserve definitions, recipes and unknown

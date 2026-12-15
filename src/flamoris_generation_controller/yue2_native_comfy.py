@@ -5,16 +5,17 @@ import io
 import json
 import math
 import re
+import struct
 import wave
 
 import av
 
 from .declared_comfy import widget
 from .music_score import validate_abc_text
-from .providers.yue2 import validate_music_wav
 from .yue2_native_graph import build_native_yue2_fragment
 
 MAX_BYTES = 64 * 1024**2
+MAX_WAV_BYTES = 25 * 1024**2
 PORTS = {
     "CheckpointLoaderSimple": ["MODEL", "CLIP", "VAE"],
     "YuE2GenerateABC": ["STRING"],
@@ -159,6 +160,43 @@ def completed_outputs(item, recipe, job_id):
     ):
         raise ValueError("Native Music audio is outside owned namespace")
     return score, seconds, audio
+
+
+def validate_music_wav(data, seconds):
+    """Only the reviewed single-track stereo/48kHz PCM16 domain is published."""
+    if (
+        not 44 <= len(data) <= MAX_WAV_BYTES
+        or data[:4] != b"RIFF"
+        or data[8:12] != b"WAVE"
+        or struct.unpack_from("<I", data, 4)[0] + 8 != len(data)
+    ):
+        raise ValueError("Invalid music WAV")
+    offset, fmt, audio, chunks = 12, None, None, 0
+    while offset < len(data):
+        if offset + 8 > len(data) or chunks >= 16:
+            raise ValueError("Invalid music WAV chunks")
+        kind = data[offset : offset + 4]
+        size = struct.unpack_from("<I", data, offset + 4)[0]
+        start, end = offset + 8, offset + 8 + size
+        if end > len(data):
+            raise ValueError("Invalid music WAV chunk length")
+        if kind == b"fmt ":
+            if fmt is not None or size != 16:
+                raise ValueError("Invalid music WAV format")
+            fmt = struct.unpack_from("<HHIIHH", data, start)
+        elif kind == b"data":
+            if audio is not None:
+                raise ValueError("Duplicate music WAV audio")
+            audio = size
+        else:
+            raise ValueError("Unsupported music WAV chunk")
+        chunks += 1
+        offset = end + (size & 1)
+    if offset != len(data) or fmt != (1, 2, 48000, 192000, 4, 16):
+        raise ValueError("Unsupported music WAV domain")
+    if audio is None or audio % 4 or not 1 <= audio // 4 <= math.ceil((seconds + 1) * 48000):
+        raise ValueError("Invalid music WAV duration")
+    return {"sample_rate": 48000, "channels": 2, "frames": audio // 4}
 
 
 def decode_native_music_flac(data, seconds):

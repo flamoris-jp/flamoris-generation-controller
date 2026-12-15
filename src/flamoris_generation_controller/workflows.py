@@ -11,14 +11,6 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import ModelCatalog, model_name
-from .music import (
-    MUSIC_CAPABILITY,
-    MUSIC_PROVIDER,
-    MUSIC_TEMPLATE,
-    MusicRecipe,
-    music_descriptor,
-    music_profile,
-)
 from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import (
     POST_RECIPES,
@@ -59,6 +51,7 @@ from .yue2_native import TEMPLATES as NATIVE_MUSIC_TEMPLATES
 from .yue2_native import NativeMusicRecipe, native_music_descriptor
 
 Template = Literal["text-to-image", "text-to-image-lora"]
+RETIRED_SCHEMAS = (2, 3, 5)
 MAX_RECIPE_BYTES = 256 * 1024
 MAX_DISCOVERY_BYTES = 256 * 1024
 TEMPLATES = [
@@ -184,7 +177,6 @@ AnyRecipe = (
     | ReferenceRecipe
     | ReferenceSpeechRecipe
     | SpeechRecipe
-    | MusicRecipe
     | TranscriptionRecipe
     | RifeRecipe
     | SeedVRRecipe
@@ -194,7 +186,6 @@ AnyRecipe = (
 NATIVE_RECIPES = (
     NativeMusicRecipe,
     SpeechRecipe,
-    MusicRecipe,
     TranscriptionRecipe,
     SeedVCRecipe,
     *POST_RECIPES,
@@ -379,7 +370,6 @@ class WorkflowStore:
         speech_enabled=False,
         speech_http=False,
         native_music_config=None,
-        music_enabled=False,
         transcription_enabled=False,
         postprocess_templates=(),
         seedvc_enabled=False,
@@ -391,7 +381,6 @@ class WorkflowStore:
         self.speech_enabled = speech_enabled
         self.speech_http = speech_http
         self.native_music_config = native_music_config
-        self.music_enabled = music_enabled
         self.transcription_enabled = transcription_enabled
         self.postprocess_templates = tuple(postprocess_templates)
         self.seedvc_enabled = seedvc_enabled
@@ -425,13 +414,14 @@ class WorkflowStore:
             raise RetiredRecipeError(
                 "Custom definitions and attestation are retired; use builtin recipes"
             )
+        if template == "music-generate":
+            raise RetiredRecipeError("Standalone music generation is retired")
         native = {
             SPEECH_TEMPLATE: (self.speech_enabled, SpeechRecipe),
             SPEECH_REFERENCE_TEMPLATE: (
                 self.speech_enabled and self.speech_http,
                 ReferenceSpeechRecipe,
             ),
-            MUSIC_TEMPLATE: (self.music_enabled, MusicRecipe),
             TRANSCRIPTION_TEMPLATE: (self.transcription_enabled, TranscriptionRecipe),
             RIFE_TEMPLATE: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
             SEED_TEMPLATE: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
@@ -485,7 +475,6 @@ class WorkflowStore:
                 if isinstance(recipe, SpeechRecipe)
                 else {}
             ),
-            **({"music": music_profile()} if isinstance(recipe, MusicRecipe) else {}),
             **(
                 {"transcription": transcription_profile()}
                 if isinstance(recipe, TranscriptionRecipe)
@@ -518,8 +507,8 @@ class WorkflowStore:
             recipe = NativeMusicRecipe.model_validate(data)
             self._require_supported_recipe(recipe)
             return recipe
-        if schema in (2, 3):
-            raise RetiredRecipeError("Custom ComfyWorkFlow recipe execution is retired")
+        if schema in RETIRED_SCHEMAS:
+            raise RetiredRecipeError("Saved recipe schema is retired")
         if schema == 11:
             return VideoRecipe.model_validate(data)
         if schema == 10:
@@ -531,7 +520,6 @@ class WorkflowStore:
         native = {
             4: (self.speech_enabled, SpeechRecipe),
             9: (self.speech_enabled and self.speech_http, ReferenceSpeechRecipe),
-            5: (self.music_enabled, MusicRecipe),
             6: (self.transcription_enabled, TranscriptionRecipe),
             13: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
             14: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
@@ -557,7 +545,6 @@ class WorkflowStore:
             enabled = {
                 SpeechRecipe: self.speech_enabled,
                 ReferenceSpeechRecipe: self.speech_enabled and self.speech_http,
-                MusicRecipe: self.music_enabled,
                 TranscriptionRecipe: self.transcription_enabled,
                 RifeRecipe: RIFE_TEMPLATE in self.postprocess_templates,
                 SeedVRRecipe: SEED_TEMPLATE in self.postprocess_templates,
@@ -597,7 +584,6 @@ class WorkflowStore:
             return {
                 SpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
                 ReferenceSpeechRecipe: (SPEECH_PROVIDER, SPEECH_CAPABILITY),
-                MusicRecipe: (MUSIC_PROVIDER, MUSIC_CAPABILITY),
                 TranscriptionRecipe: (TRANSCRIPTION_PROVIDER, TRANSCRIPTION_CAPABILITY),
                 RifeRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
                 SeedVRRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
@@ -626,8 +612,6 @@ class WorkflowStore:
             descriptors.extend(
                 native_music_descriptor(self.native_music_config, t) for t in NATIVE_MUSIC_TEMPLATES
             )
-        if self.music_enabled:
-            descriptors.append(music_descriptor())
         if self.transcription_enabled:
             descriptors.append(transcription_descriptor())
         descriptors.extend(

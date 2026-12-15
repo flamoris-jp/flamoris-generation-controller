@@ -16,7 +16,6 @@ from .input_uploads import InputUploads
 from .inputs import ManagedInputs
 from .jobs import JobStore
 from .models import ModelCatalog
-from .music import MUSIC_CAPABILITY, MUSIC_PROVIDER, MUSIC_TEMPLATE
 from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import enabled_templates
 from .providers import ProviderRegistry
@@ -24,7 +23,6 @@ from .providers.comfyui import ComfyUIProvider
 from .providers.irodori import IrodoriConfig, IrodoriProvider
 from .providers.irodori_http import IrodoriHTTPProvider
 from .providers.sheetsage2 import SheetSage2Config, SheetSage2Provider
-from .providers.yue2 import Yue2Config, Yue2Provider
 from .providers.yue2_native import NativeMusicProvider
 from .retention import RetentionStore
 from .seedvc import REQUIRED_NODES, SEEDVC_CAPABILITY, SEEDVC_PROVIDER, SEEDVC_TEMPLATE
@@ -80,7 +78,6 @@ class GenerationController:
                 speech_enabled=settings.irodori_config is not None
                 or settings.irodori_url is not None,
                 speech_http=settings.irodori_url is not None,
-                music_enabled=settings.yue2_config is not None,
                 native_music_config=native_music_config,
                 transcription_enabled=settings.sheetsage2_config is not None,
                 postprocess_templates=postprocess_templates,
@@ -147,22 +144,6 @@ class GenerationController:
                         workflow_templates=(SPEECH_REFERENCE_TEMPLATE, SPEECH_TEMPLATE)
                         if settings.irodori_url is not None
                         else (SPEECH_TEMPLATE,),
-                    )
-                )
-            if settings.yue2_config is not None:
-                providers.register(
-                    Yue2Provider(
-                        Yue2Config.read(settings.yue2_config),
-                        settings.output_dir / "yue2-staging",
-                        output_root=settings.yue2_output_root,
-                    )
-                )
-                capabilities.register(
-                    Capability(
-                        capability_id=MUSIC_CAPABILITY,
-                        provider_id=MUSIC_PROVIDER,
-                        runtime_id="yue2-synth-v1",
-                        workflow_templates=(MUSIC_TEMPLATE,),
                     )
                 )
             if native_music_config is not None:

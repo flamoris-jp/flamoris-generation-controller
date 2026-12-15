@@ -29,7 +29,7 @@ Generation paths are relative to `src/flamoris_generation_mcp/`; Studio paths ar
 | Current source | Planned treatment | Preserve or separate |
 | --- | --- | --- |
 | Generation `jobs.py`, `durable.py` | Controller's single generation authority | Reservation-before-submit, durable unknown recovery, scoped cancel, job/result/asset identities and archived metadata |
-| `workflows.py`, `speech.py`, `music.py`, `transcription.py` | Retained recipe contracts/build/save in Controller | Original schema 1/4/5/6, template/model/ordered-LoRA checks; exact existing recipe identifiers |
+| `workflows.py`, `speech.py`, `yue2_native.py`, `transcription.py` | Retained recipe contracts/build/save in Controller | Active schemas 1/4/6/15, template/model/ordered-LoRA checks; exact existing recipe identifiers |
 | `models.py`, `capabilities.py`, `providers/`, `comfyui.py` | Reuse domain catalogs and provider adapters | Provider execution stays in the actual provider; health, routes, declared outputs and safe failure behavior remain bounded |
 | `inputs.py`, `input_uploads.py`, `image_decode.py` and provider staging/copy ledgers | Controller input publication and use protection | Immutable digest/size/type, expiry, decode/staging bounds, lease and reservation coupling |
 | `asset_files.py`, `transfers.py`, `retention.py` and job asset operations | Controller asset storage, transfer and retention | Confinement, integrity, deletion/transfer locks and storage identity; transport-specific binary encoding is adapter work |

@@ -5,7 +5,6 @@ import pytest
 from flamoris_generation_controller.capabilities import Capability, CapabilityRegistry
 from flamoris_generation_controller.jobs import GenerationBusyError, JobStore
 from flamoris_generation_controller.models import ModelCatalog
-from flamoris_generation_controller.music import MUSIC_TEMPLATE
 from flamoris_generation_controller.providers import (
     GenerationRequest,
     JobSnapshot,
@@ -17,6 +16,7 @@ from flamoris_generation_controller.providers import (
 )
 from flamoris_generation_controller.providers.base import SubmissionRejected
 from flamoris_generation_controller.workflows import Parameters, WorkflowStore
+from flamoris_generation_controller.yue2_native import SOURCE, NativeMusicConfig
 
 
 class FakeProvider:
@@ -152,9 +152,17 @@ async def test_provider_neutral_submit_reservation_is_race_safe(settings):
 
 
 async def test_capability_routes_two_operations_through_one_job_authority(settings):
-    workflows = WorkflowStore(ModelCatalog(settings), settings.workflow_dir, music_enabled=True)
+    config = NativeMusicConfig(
+        source_revision=SOURCE,
+        checkpoint="base.safetensors",
+        checkpoint_sha256="1" * 64,
+        node_manifest="sha256:" + "2" * 64,
+    )
+    workflows = WorkflowStore(
+        ModelCatalog(settings), settings.workflow_dir, native_music_config=config
+    )
     image_provider = FakeProvider("comfyui")
-    music_provider = FakeProvider("yue2")
+    music_provider = FakeProvider("comfyui-music")
     providers = ProviderRegistry((image_provider, music_provider))
     capabilities = CapabilityRegistry(
         (
@@ -165,10 +173,10 @@ async def test_capability_routes_two_operations_through_one_job_authority(settin
                 workflow_templates=("text-to-image",),
             ),
             Capability(
-                capability_id="music.generate",
-                provider_id="yue2",
-                runtime_id="music-runtime",
-                workflow_templates=(MUSIC_TEMPLATE,),
+                capability_id="music.native.generate",
+                provider_id="comfyui-music",
+                runtime_id="comfyui",
+                workflow_templates=("music-native-generate",),
             ),
         )
     )
@@ -178,7 +186,7 @@ async def test_capability_routes_two_operations_through_one_job_authority(settin
         Parameters(checkpoint="base.safetensors", positive_prompt="flowers"),
     )["workflow_id"]
     music_workflow = workflows.build(
-        MUSIC_TEMPLATE,
+        "music-native-generate",
         {"style": "melody"},
     )["workflow_id"]
 
@@ -193,9 +201,9 @@ async def test_capability_routes_two_operations_through_one_job_authority(settin
     assert image_job["operation"] == "image.generate"
     assert image_job["provider_id"] == "comfyui"
     assert image_provider.requests[0][0].operation == "image.generate"
-    assert music_job["operation"] == "music.generate"
-    assert music_job["provider_id"] == "yue2"
-    assert music_provider.requests[0][0].operation == "music.generate"
+    assert music_job["operation"] == "music.native.generate"
+    assert music_job["provider_id"] == "comfyui-music"
+    assert music_provider.requests[0][0].operation == "music.native.generate"
 
 
 def test_provider_metadata_cannot_override_normalized_job_fields():

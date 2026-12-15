@@ -1,5 +1,6 @@
 import pytest
 
+from flamoris_generation_controller.asset_files import AssetFiles
 from flamoris_generation_controller.jobs import JobStore
 from flamoris_generation_controller.workflows import Parameters
 
@@ -322,3 +323,19 @@ async def test_catalog_archive_rejects_malformed_and_symlink(stores, fake, setti
     manifest.symlink_to(outside)
     with pytest.raises(ValueError, match="symlink"):
         await restarted.list_assets(job_id)
+
+
+def test_exclusive_media_write_refuses_regular_file_and_symlink(tmp_path):
+    job_id = "b" * 32
+    with AssetFiles(tmp_path / "published", job_id) as files:
+        files.write("audio.wav", b"operator original")
+        with pytest.raises(FileExistsError):
+            files.write("audio.wav", b"replacement", replace=False)
+        assert files.read("audio.wav", 100) == b"operator original"
+        outside = tmp_path / "outside.wav"
+        outside.write_bytes(b"outside")
+        (tmp_path / "published" / job_id / "score.abc").symlink_to(outside)
+        with pytest.raises(ValueError, match="symlink"):
+            files.write("score.abc", b"replacement", replace=False)
+        assert outside.read_bytes() == b"outside"
+    assert not list((tmp_path / "published" / job_id).glob(".tmp-*"))
