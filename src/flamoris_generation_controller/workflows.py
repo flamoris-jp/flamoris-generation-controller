@@ -11,6 +11,8 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import ModelCatalog, model_name
+from .nano import NanoRecipe
+from .nano import descriptor as nano_descriptor
 from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import (
     POST_RECIPES,
@@ -181,9 +183,11 @@ AnyRecipe = (
     | RifeRecipe
     | SeedVRRecipe
     | SeedVCRecipe
+    | NanoRecipe
     | NativeMusicRecipe
 )
 NATIVE_RECIPES = (
+    NanoRecipe,
     NativeMusicRecipe,
     SpeechRecipe,
     TranscriptionRecipe,
@@ -372,6 +376,7 @@ class WorkflowStore:
         native_music_config=None,
         transcription_enabled=False,
         postprocess_templates=(),
+        nano_enabled=False,
         seedvc_enabled=False,
         declared_comfy_nodes=(),
     ):
@@ -383,6 +388,7 @@ class WorkflowStore:
         self.native_music_config = native_music_config
         self.transcription_enabled = transcription_enabled
         self.postprocess_templates = tuple(postprocess_templates)
+        self.nano_enabled = nano_enabled
         self.seedvc_enabled = seedvc_enabled
         from .registered_comfy import ComfyDefinitions
 
@@ -425,6 +431,7 @@ class WorkflowStore:
             TRANSCRIPTION_TEMPLATE: (self.transcription_enabled, TranscriptionRecipe),
             RIFE_TEMPLATE: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
             SEED_TEMPLATE: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
+            "nano-banana-3": (self.nano_enabled, NanoRecipe),
             SEEDVC_TEMPLATE: (self.seedvc_enabled, SeedVCRecipe),
         }
         if template in NATIVE_MUSIC_TEMPLATES:
@@ -523,6 +530,7 @@ class WorkflowStore:
             6: (self.transcription_enabled, TranscriptionRecipe),
             13: (RIFE_TEMPLATE in self.postprocess_templates, RifeRecipe),
             14: (SEED_TEMPLATE in self.postprocess_templates, SeedVRRecipe),
+            16: (self.nano_enabled, NanoRecipe),
             12: (self.seedvc_enabled, SeedVCRecipe),
         }
         if schema in native:
@@ -548,6 +556,7 @@ class WorkflowStore:
                 TranscriptionRecipe: self.transcription_enabled,
                 RifeRecipe: RIFE_TEMPLATE in self.postprocess_templates,
                 SeedVRRecipe: SEED_TEMPLATE in self.postprocess_templates,
+                NanoRecipe: self.nano_enabled,
                 SeedVCRecipe: self.seedvc_enabled,
             }[type(recipe)]
             if not enabled:
@@ -587,6 +596,7 @@ class WorkflowStore:
                 TranscriptionRecipe: (TRANSCRIPTION_PROVIDER, TRANSCRIPTION_CAPABILITY),
                 RifeRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
                 SeedVRRecipe: ("comfyui", POSTPROCESS_CAPABILITY),
+                NanoRecipe: ("gemini", "image.generate"),
                 SeedVCRecipe: (SEEDVC_PROVIDER, SEEDVC_CAPABILITY),
             }[type(recipe)]
         if isinstance(recipe, VideoRecipe):
@@ -617,6 +627,8 @@ class WorkflowStore:
         descriptors.extend(
             postprocess_descriptor(template) for template in self.postprocess_templates
         )
+        if self.nano_enabled:
+            descriptors.append(nano_descriptor())
         if self.seedvc_enabled:
             descriptors.append(seedvc_descriptor())
         saved = []

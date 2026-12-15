@@ -16,6 +16,7 @@ from .input_uploads import InputUploads
 from .inputs import ManagedInputs
 from .jobs import JobStore
 from .models import ModelCatalog
+from .nano import NanoProvider
 from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import enabled_templates
 from .providers import ProviderRegistry
@@ -72,6 +73,7 @@ class GenerationController:
                 settings.seedvc_comfy_manifest
                 and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
             )
+            nano_enabled = bool(settings.nano_key_file and settings.nano_monthly_calls)
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -81,6 +83,7 @@ class GenerationController:
                 native_music_config=native_music_config,
                 transcription_enabled=settings.sheetsage2_config is not None,
                 postprocess_templates=postprocess_templates,
+                nano_enabled=nano_enabled,
                 seedvc_enabled=seedvc_enabled,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
@@ -102,8 +105,15 @@ class GenerationController:
                             "registered-comfy",
                         ),
                     ),
-                )
+                ),
+                legacy_routes={"image.generate": "comfyui"} if nano_enabled else None,
             )
+            if nano_enabled:
+                nano = NanoProvider(settings, transport)
+                providers.register(nano)
+                capabilities.register(
+                    Capability("image.generate", "gemini", "gemini", ("nano-banana-3",))
+                )
             if {"LoadImage", "CreateVideo", "SaveVideo"} <= set(settings.declared_comfy_nodes) and (
                 {
                     "WanImageToVideo",
@@ -212,6 +222,8 @@ class GenerationController:
             # Provider construction precedes JobStore/ManagedInputs because the input lease
             # validates the shared Hub reservation. Wire the adapter only after both exist.
             comfyui.managed_inputs = inputs
+            if nano_enabled:
+                nano.managed_inputs = inputs
             if settings.irodori_url is not None:
                 providers.get("irodori").managed_inputs = inputs
             if sheetsage2 is not None:
