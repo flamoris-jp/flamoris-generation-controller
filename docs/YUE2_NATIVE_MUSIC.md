@@ -1,11 +1,18 @@
 # Native ComfyUI YuE2 music
 
-This candidate registers fixed opt-in `music-compose` and `music-native-generate`
-recipes (schema 15), executed by `comfyui-music` through the existing Controller
-JobStore. Existing schema-5 `music-generate`, Irodori, SheetSage2, LTX, SeedVR2,
-RIFE and SeedVC identities/configuration remain unchanged. Source integration and
-synthetic tests are implemented; no live registration, GPU acceptance or rollout
-is claimed.
+The opt-in `music-compose` and `music-native-generate` recipes use schema 15.
+The `comfyui-music` provider runs them through the shared Controller JobStore.
+Irodori, SheetSage2, LTX, SeedVR2, RIFE and SeedVC keep their existing identities.
+
+## Standalone migration
+
+The previous `music-generate` recipe (schema 5) and its standalone HTTP provider
+are retired. The old endpoint and output directory variables cannot enable
+music. Configure the profile below explicitly. Keep saved recipe IDs and
+materialized archives. A schema-5 recipe cannot be submitted or implicitly
+converted to a schema-15 request. Reconcile unfinished work before upgrading.
+An unresolved old reservation keeps new submissions blocked without polling
+or replay. See [storage and migration](STORAGE.md).
 
 ## Operator configuration and immutable identity
 

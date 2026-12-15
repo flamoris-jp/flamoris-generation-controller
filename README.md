@@ -52,14 +52,13 @@ POST `/api/v1/generation/{operation}` accepts a strict ordinary JSON argument ob
 
 ## Retained behavior and storage
 
-The two builtin Image recipes and configured native Irodori Speech, YuE2 Music and SheetSage2 transcription recipes retain schemas 1/4/5/6, IDs, profiles and limits. Existing `workflows.*`, `workflow_id`, `WorkflowStore` and `FLAMORIS_*` provider/storage keys keep their meaning. The separately requested [ComfyWorkFlow registration](docs/COMFY_REGISTRATION.md) adds immutable checkpoint txt2img/img2img profiles and managed reference-image generation using new schema 7. Retired schema 2/3, versioning/v3/qualification and Runtime delegation remain unavailable. The [production reference profiles](docs/REFERENCE_IMAGES.md) add IPAdapter appearance/style and prepared-map ControlNet conditioning with schema 8 and a matching Studio UI. Live provider acceptance is still pending.
+The builtin Image recipes, Irodori Speech, SheetSage2 transcription and ComfyUI music retain schemas 1, 4, 6 and 15, respectively. The standalone schema-5 music provider has been retired. Saved IDs remain discoverable and archived media stays available through the existing asset tools. The separately requested [ComfyWorkFlow registration](docs/COMFY_REGISTRATION.md) adds immutable checkpoint txt2img/img2img profiles and managed reference-image generation using new schema 7. Retired schema 2/3, versioning/v3/qualification and Runtime delegation remain unavailable. The [production reference profiles](docs/REFERENCE_IMAGES.md) add IPAdapter appearance/style and prepared-map ControlNet conditioning with schema 8 and a matching Studio UI. Live provider acceptance is still pending.
 
 Reservations are journaled before submission. Unknown acceptance or journal commit remains reserved across disconnect/restart and is never retried or released implicitly. Scoped cancellation, immutable input leases, output roles, archive retrieval, transfer and retention keep their existing protections. Retired active debt stays opaque and reserved. [Migration and rollback](docs/MIGRATION.md) describes unchanged storage and the new ownership lock.
 
-Optional `FLAMORIS_YUE2_OUTPUT_ROOT` publishes completed Music bundles to an existing
-operator directory while retaining private job/workflow storage. See
-[generated media and private job storage](docs/STORAGE.md) for configuration,
-permissions, failure behavior and deletion boundaries.
+For the retired standalone music provider, review [storage and reservation
+handling](docs/STORAGE.md) before upgrading. Use [the ComfyUI music
+configuration](docs/YUE2_NATIVE_MUSIC.md) for new compositions and renders.
 
 The optional [resident Irodori HTTP transport](docs/IRODORI_HTTP.md) connects the existing Speech recipe to an already running API, with a distinct contract profile and bounded WAV results.
 

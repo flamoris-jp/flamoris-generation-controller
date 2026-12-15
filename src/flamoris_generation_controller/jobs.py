@@ -21,7 +21,13 @@ from .providers.base import (
     output_roles,
 )
 from .retention import RetentionStore
-from .workflows import AnyRecipe, RetiredRecipeError, WorkflowStore, checked_id
+from .workflows import (
+    RETIRED_SCHEMAS,
+    AnyRecipe,
+    RetiredRecipeError,
+    WorkflowStore,
+    checked_id,
+)
 
 TERMINAL = {"completed", "failed", "cancelled"}
 
@@ -96,7 +102,7 @@ class JobStore:
             if not isinstance(recipe_data, dict):
                 raise ValueError("Invalid reservation recipe")
             retired = (
-                recipe_data.get("schema_version") in (2, 3)
+                recipe_data.get("schema_version") in RETIRED_SCHEMAS
                 or raw.get("runtime_delegation") is not None
                 or raw.get("definition") is not None
                 or bool(raw.get("verification"))
