@@ -2,14 +2,17 @@
 
 import json
 import os
+import re
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     HttpUrl,
+    SecretStr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -50,6 +53,9 @@ class UpscaleModelApproval(BaseModel):
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
+MonthlyCalls = Annotated[int, Field(ge=0, le=10000)] | Literal["unlimited"]
+
+
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
@@ -83,7 +89,16 @@ class Settings(BaseModel):
     seedvr2_comfy_manifest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
     seedvc_comfy_manifest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
 
+    nano_key_file: Path | None = None
+    nano_api_key: SecretStr | None = Field(default=None, repr=False, exclude=True)
+    omni_monthly_calls: MonthlyCalls = 0
+    nano_monthly_calls: MonthlyCalls = 0
+
     env_fields: ClassVar[dict[str, str]] = {
+        "NANO_KEY_FILE": "nano_key_file",
+        "NANO_API_KEY": "nano_api_key",
+        "OMNI_MONTHLY_CALLS": "omni_monthly_calls",
+        "NANO_MONTHLY_CALLS": "nano_monthly_calls",
         "COMFYUI_URL": "comfyui_url",
         "MODEL_ROOT": "model_root",
         "WORKFLOW_DIR": "workflow_dir",
@@ -109,6 +124,23 @@ class Settings(BaseModel):
         "SEEDVR2_COMFY_MANIFEST": "seedvr2_comfy_manifest",
         "SEEDVC_COMFY_MANIFEST": "seedvc_comfy_manifest",
     }
+
+    @field_validator("nano_key_file", mode="before")
+    @classmethod
+    def optional_gemini_file(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("nano_api_key")
+    @classmethod
+    def gemini_key_source(cls, value, info: ValidationInfo):
+        key = value.get_secret_value().strip() if value is not None else ""
+        if not key:
+            return None
+        if info.data.get("nano_key_file") is not None:
+            raise ValueError("Configure only one Gemini credential source")
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{16,1024}", key):
+            raise ValueError("Invalid Gemini credential")
+        return SecretStr(key)
 
     @field_validator("image_upscale_models")
     @classmethod
@@ -155,6 +187,18 @@ class Settings(BaseModel):
             raise ValueError("Select exactly one Irodori transport")
         return self
 
+    @staticmethod
+    def _masked_credentials(values):
+        if isinstance(values, dict) and isinstance(values.get("nano_api_key"), str):
+            return {**values, "nano_api_key": SecretStr(values["nano_api_key"])}
+        return values
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def protect_gemini_key(cls, values, handler):
+        # Mask the input even in structured errors from other configuration validators.
+        return handler(cls._masked_credentials(values))
+
     @classmethod
     def from_env(cls, **overrides) -> "Settings":
 
@@ -172,7 +216,8 @@ class Settings(BaseModel):
                 os.environ["FLAMORIS_IMAGE_UPSCALE_MODELS"] or "{}"
             )
         values.update({key: value for key, value in overrides.items() if value is not None})
-        return cls.model_validate(values)
+        # Subclasses may also run transport-specific checks after core validation.
+        return cls.model_validate(cls._masked_credentials(values))
 
     def roots(self, kind: ModelKind) -> list[Path]:
         return self.model_dirs.get(kind, [self.model_root / MODEL_FOLDERS[kind]])

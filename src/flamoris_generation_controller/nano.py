@@ -1,0 +1,284 @@
+"""Opt-in paid image generation through the Gemini Interactions API."""
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import re
+from datetime import UTC, datetime
+from typing import Annotated, Literal
+
+import httpx
+from PIL import Image
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+
+from .asset_files import AssetFiles
+from .providers.base import (
+    JobSnapshot,
+    ProviderError,
+    ProviderHealth,
+    ProviderJob,
+    ProviderOutput,
+    SubmissionRejected,
+)
+
+MODEL = "gemini-nano-banana-3"
+TEMPLATE = "nano-banana-3"
+ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+PRICES = {"1K": 33600, "2K": 50400, "4K": 113400}
+MIMES = {"image/png", "image/jpeg", "image/webp"}
+LIMIT = 48 * 1024**2
+
+
+class NanoParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    prompt: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    aspect_ratio: Literal["1:1", "16:9", "9:16", "4:3", "3:4"] = "1:1"
+    image_size: Literal["1K", "2K", "4K"] = "1K"
+    transparent: bool = False
+    references: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=4
+    )
+    accept_google_charge: bool = Field(strict=True)
+
+    @field_validator("accept_google_charge")
+    @classmethod
+    def confirmed(cls, value):
+        if not value:
+            raise ValueError("Confirm external paid processing")
+        return value
+
+
+class NanoRecipe(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    schema_version: Literal[16] = 16
+    template: Literal["nano-banana-3"] = TEMPLATE
+    parameters: NanoParameters
+
+
+def descriptor():
+    return {
+        "id": TEMPLATE,
+        "provider_id": "gemini",
+        "capability_id": "image.generate",
+        "schema_version": 16,
+        "model": MODEL,
+        "external_paid": True,
+        "output_micro_usd": PRICES.copy(),
+        "parameters": NanoParameters.model_json_schema(),
+    }
+
+
+def clean_image(raw, mime, *, output=False, transparent=False):
+    with Image.open(io.BytesIO(raw), formats=["PNG", "JPEG", "WEBP"]) as image:
+        if (
+            Image.MIME[image.format] != mime
+            or image.width * image.height > 20_000_000
+            or max(image.size) > 8192
+            or getattr(image, "is_animated", False)
+            or (transparent and "A" not in image.getbands())
+        ):
+            raise ValueError("Invalid image")
+        image.load()
+        # Send pixels only. Strip EXIF, comments and any appended payload.
+        alpha = "A" in image.getbands() or "transparency" in image.info
+        pixels = image.convert("RGBA" if alpha else "RGB")
+        pixels.info.clear()
+        buf = io.BytesIO()
+        pixels.save(buf, "PNG")
+        if buf.tell() > (64 if output else 12) * 1024**2:
+            raise ValueError("Image exceeds limit")
+        return buf.getvalue()
+
+
+def decode_response(raw, transparent):
+    response = json.loads(raw)
+    if response.get("status") != "completed":
+        raise ValueError("No completed result")
+    images = [
+        item
+        for step in response["steps"]
+        if step["type"] == "model_output"
+        for item in step["content"]
+        if item["type"] == "image"
+    ]
+    allowed = {"image/png"} if transparent else {"image/jpeg", "image/png"}
+    if len(images) != 1 or images[0]["mime_type"] not in allowed:
+        raise ValueError("Expected one supported image")
+    return clean_image(
+        base64.b64decode(images[0]["data"], validate=True),
+        images[0]["mime_type"],
+        output=True,
+        transparent=transparent,
+    )
+
+
+class NanoProvider:
+    provider_id = "gemini"
+    model = MODEL
+    operation = "image.generate"
+    recipe = NanoRecipe
+    usage = "nano-usage"
+    filename = "000.png"
+    timeout = 180
+    response_limit = LIMIT
+
+    @staticmethod
+    def monthly_limit(settings):
+        return settings.nano_monthly_calls
+
+    def __init__(self, settings, transport=None):
+        self.root = settings.output_dir
+        self.limit = self.monthly_limit(settings)
+        if (settings.nano_key_file is None) == (settings.nano_api_key is None) or not self.limit:
+            raise ValueError("Configure one Gemini credential and an enabled Google route")
+        if settings.nano_key_file is not None:
+            with settings.nano_key_file.open("rb") as key_file:
+                key = key_file.read(1025).strip()
+            if not re.fullmatch(rb"[a-zA-Z0-9._-]{16,1024}", key):
+                raise ValueError("Invalid Gemini credential")
+            self.key = SecretStr(key.decode())
+        else:
+            self.key = settings.nano_api_key
+        self.transport = transport
+        self.tasks = {}
+        self.managed_inputs = None
+
+    async def health(self):
+        return ProviderHealth(True, {"model": self.model, "external_paid": True})
+
+    def reserve(self, job_id):
+        # Single Controller owner and single active job. Count attempts before network IO.
+        name = datetime.now(UTC).strftime("%Y-%m.json")
+        with AssetFiles(self.root, self.usage) as files:
+            raw = files.read(name, 2 * 1024**2)
+            entries = json.loads(raw) if raw is not None else []
+            # Keep duplicate protection without accumulating an unbounded monthly JSON list.
+            marker = "sent-" + hashlib.sha256(job_id.encode()).hexdigest()
+            if type(entries) is not list or job_id in entries or files.size(marker) is not None:
+                raise SubmissionRejected("Invalid Gemini journal or duplicate job")
+            if self.limit == "unlimited":
+                files.write(marker, b"", replace=False)
+                return
+            if len(entries) >= self.limit:
+                raise SubmissionRejected("Monthly Gemini attempt limit")
+            files.write(name, json.dumps([*entries, job_id]).encode())
+
+    async def submit(self, request, job_id):
+        if request.operation != self.operation or not isinstance(request.payload, self.recipe):
+            raise SubmissionRejected("Invalid Gemini recipe")
+        p = request.payload.parameters
+        parts = [{"type": "text", "text": p.prompt}]
+        refs = {f"reference_{i}": key for i, key in enumerate(p.references)}
+        metadata = {}
+        try:
+            if refs:
+                total = 0
+                async with self.managed_inputs.stage(
+                    job_id, refs, dict.fromkeys(refs, MIMES)
+                ) as readers:
+                    for name, reader in readers.items():
+                        meta = reader.metadata
+                        if meta["size_bytes"] > 8 * 1024**2:
+                            raise ValueError("Oversize input")
+                        raw = b"".join([chunk async for chunk in reader.chunks()])
+                        png = await asyncio.to_thread(clean_image, raw, meta["mime_type"])
+                        total += len(png)
+                        if total > 12 * 1024**2:
+                            raise ValueError("Oversize request")
+                        metadata[name] = dict(meta)
+                        parts.append(
+                            {
+                                "type": "image",
+                                "mime_type": "image/png",
+                                "data": base64.b64encode(png).decode(),
+                            }
+                        )
+            self.reserve(job_id)
+        except Exception:
+            raise SubmissionRejected("Check Gemini references and submission status") from None
+        self.tasks[job_id] = asyncio.create_task(self.generate(job_id, parts, p))
+        return ProviderJob(job_id, metadata)
+
+    @staticmethod
+    def body(parts, p):
+        return {
+            "model": MODEL,
+            "store": False,
+            "input": parts,
+            "response_format": {
+                "type": "image",
+                "mime_type": "image/png" if p.transparent else "image/jpeg",
+                "image_size": p.image_size,
+                "aspect_ratio": p.aspect_ratio,
+                "background": "transparent" if p.transparent else "opaque",
+            },
+        }
+
+    async def decode_result(self, client, raw, p):
+        return await asyncio.to_thread(decode_response, raw, p.transparent)
+
+    async def generate(self, job_id, parts, p):
+        body = self.body(parts, p)
+        headers = {
+            "x-goog-api-key": self.key.get_secret_value(),
+            "Api-Revision": "2026-05-20",
+            "Accept-Encoding": "identity",
+        }
+        try:
+            async with (
+                asyncio.timeout(self.timeout + 30),
+                httpx.AsyncClient(
+                    transport=self.transport,
+                    trust_env=False,
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                ) as client,
+                client.stream("POST", ENDPOINT, json=body, headers=headers) as result,
+            ):
+                if result.status_code in {400, 401, 403, 404, 413, 422, 429}:
+                    return JobSnapshot("failed", {"code": f"gemini_{result.status_code}"})
+                encoding = result.headers.get("content-encoding", "identity")
+                if result.status_code != 200 or encoding != "identity":
+                    return JobSnapshot("unknown")
+                raw = bytearray()
+                async for block in result.aiter_bytes():
+                    if len(raw) + len(block) > self.response_limit:
+                        return JobSnapshot("unknown")
+                    raw.extend(block)
+                data = await self.decode_result(client, raw, p)
+            with AssetFiles(self.root, job_id) as files:
+                files.write(self.filename, data, replace=False)
+            return self.completed()
+        except Exception:
+            return JobSnapshot("unknown", {"code": "gemini_outcome_unknown"})
+
+    @staticmethod
+    def completed():
+        output = ProviderOutput("0", "000.png", "image", "image/png")
+        return JobSnapshot("completed", outputs=(output,))
+
+    async def inspect(self, execution_id):
+        task = self.tasks.get(execution_id)
+        if task:
+            return task.result() if task.done() else JobSnapshot("running")
+        with AssetFiles(self.root, execution_id) as files:
+            if files.size(self.filename):
+                return self.completed()
+        return JobSnapshot("unknown")
+
+    async def cancel(self, execution_id):
+        # A dispatched synchronous interaction cannot be recalled.
+        return await self.inspect(execution_id)
+
+    async def materialize(self, execution_id, output_id):
+        if output_id == "0":
+            with AssetFiles(self.root, execution_id, create=False) as files:
+                data = files.read(self.filename, 64 * 1024**2)
+                if data:
+                    return data
+        raise ProviderError("Gemini output unavailable")
+
+    async def close(self):
+        await asyncio.gather(*self.tasks.values(), return_exceptions=True)

@@ -1,0 +1,211 @@
+import base64
+import io
+import json
+
+import av
+import httpx
+import pytest
+from PIL import Image
+
+from flamoris_generation_controller import omni
+from flamoris_generation_controller.config import Settings
+from flamoris_generation_controller.nano import ENDPOINT
+from flamoris_generation_controller.omni import MODEL, OmniParameters, OmniProvider
+from flamoris_generation_controller.providers.base import SubmissionRejected
+from flamoris_generation_controller.runtime import GenerationController
+
+
+def clip():
+    data = io.BytesIO()
+    with av.open(data, mode="w", format="mp4") as container:
+        stream = container.add_stream("libx264", rate=24)
+        stream.width, stream.height = 640, 360
+        stream.pix_fmt = "yuv420p"
+        image = Image.new("RGB", (640, 360), "blue")
+        for _ in range(72):
+            container.mux(stream.encode(av.VideoFrame.from_image(image)))
+        container.mux(stream.encode())
+    return data.getvalue()
+
+
+def test_frames_and_confirmation():
+    params = dict(prompt="Turn", duration=10, accept_google_charge=True, mode="frames")
+    args = {**params, "references": ["a" * 32, "b" * 32]}
+    parts = [{}, {"type": "image", "data": "first"}, {"type": "image", "data": "last"}]
+    body = OmniProvider.body(parts, OmniParameters(**args))
+    assert body["input"][:2] == parts[1:]
+    assert body["response_format"]["duration"] == "10s"
+    assert body["response_format"]["delivery"] == "uri"
+    for patch in (
+        {"duration": 11},
+        {"references": []},
+        {"references": ["a" * 32, "http://invalid"]},
+        {"accept_google_charge": False},
+        {"accept_google_charge": 1},
+        {"mode": "text"},
+    ):
+        with pytest.raises(ValueError):
+            OmniParameters(**{**args, **patch})
+    assert OmniParameters(**{**args, "mode": "references", "duration": 15})
+
+
+async def test_video_persistence_and_independent_budget(tmp_path):
+    data = clip()
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        part = dict(type="video", mime_type="video/mp4", data=base64.b64encode(data).decode())
+        step = dict(type="model_output", content=[part])
+        return httpx.Response(200, json={"steps": [step], "status": "completed"})
+
+    key = tmp_path / "key"
+    key.write_text("fixture-credential-only")
+    settings = Settings(
+        output_dir=tmp_path / "out",
+        workflow_dir=tmp_path / "recipes",
+        nano_key_file=key,
+        nano_monthly_calls=2,
+        omni_monthly_calls=1,
+        declared_comfy_nodes=["LoadImage", "CreateVideo", "SaveVideo", "WanImageToVideo"],
+    )
+    c = GenerationController(settings, transport=httpx.MockTransport(respond))
+    try:
+        assert c.capabilities.resolve_workflow("registered-video").provider_id == "comfyui"
+        assert c.capabilities.resolve_workflow(MODEL).provider_id == "gemini-omni"
+        params = dict(
+            prompt="Ocean", mode="text", duration=3, resolution="360p", accept_google_charge=True
+        )
+        workflow = c.workflows.build(MODEL, params)["workflow_id"]
+        job = await c.jobs.submit(workflow)
+        await c.providers.get("gemini-omni").close()
+        result = await c.jobs.result(job["job_id"])
+        assert result["status"] == "completed"
+        assert result["outputs"][0]["role"] == "video_clip"
+        assert (settings.output_dir / job["job_id"] / "000.mp4").read_bytes() == data
+        assert calls[0]["model"] == MODEL and calls[0]["store"] is False
+        with pytest.raises(SubmissionRejected):
+            await c.jobs.submit(workflow)
+        assert len(calls) == 1
+        assert not (settings.output_dir / "nano-usage").exists()
+    finally:
+        await c.close()
+
+
+FILE = "https://generativelanguage.googleapis.com/v1beta/files/fixture-01"
+DOWNLOAD = FILE + ":download?alt=media"
+STORAGE = "https://storage.googleapis.com/test/clip.mp4?X-Goog-Signature=fixture"
+
+
+def uri_result(uri):
+    part = {"type": "video", "mime_type": "video/mp4", "uri": uri}
+    step = {"type": "model_output", "content": [part]}
+    return httpx.Response(200, json={"status": "completed", "steps": [step]})
+
+
+async def submit_uri(tmp_path, respond):
+    key = tmp_path / "secret"
+    key.write_text("fixture-credential-only")
+    cfg = Settings(
+        output_dir=tmp_path / "out",
+        workflow_dir=tmp_path / "recipes",
+        nano_key_file=key,
+        omni_monthly_calls=1,
+    )
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        params = dict(
+            prompt="Ocean", mode="text", duration=3, resolution="360p", accept_google_charge=True
+        )
+        workflow = c.workflows.build(MODEL, params)["workflow_id"]
+        job = await c.jobs.submit(workflow)
+        await c.providers.get("gemini-omni").close()
+        result = await c.jobs.result(job["job_id"])
+        assert "fixture-credential-only" not in str(result)
+        assert "googleapis.com" not in str(result)
+        assert (c.jobs._active_job_id is not None) == (result["status"] == "unknown")
+        usage = list((cfg.output_dir / "omni-usage").glob("*.json"))
+        assert len(usage) == 1 and json.loads(usage[0].read_text()) == [job["job_id"]]
+        return result["status"], cfg.output_dir / job["job_id"] / "000.mp4"
+    finally:
+        await c.close()
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+async def test_uri_video_from_google(tmp_path, monkeypatch, redirect):
+    monkeypatch.setattr(omni, "POLL_DELAY", 0)
+    data = clip()
+    calls = []
+    responses = [
+        uri_result(DOWNLOAD if redirect else "files/fixture-01"),
+        httpx.Response(200, json={"state": "PROCESSING"}),
+        httpx.Response(200, json={"state": "ACTIVE", "name": "files/fixture-01"}),
+    ]
+    if redirect:
+        responses.append(
+            httpx.Response(
+                302,
+                headers={
+                    "location": STORAGE,
+                    "set-cookie": "session=test; Domain=.googleapis.com; Path=/",
+                },
+            )
+        )
+    responses.append(httpx.Response(200, content=data))
+
+    def respond(request):
+        calls.append(request)
+        return responses.pop(0)
+
+    status, path = await submit_uri(tmp_path, respond)
+    assert status == "completed" and path.read_bytes() == data
+    assert [str(r.url) for r in calls] == [ENDPOINT, FILE, FILE, DOWNLOAD] + (
+        [STORAGE] if redirect else []
+    )
+    assert [r.method for r in calls] == ["POST"] + ["GET"] * (len(calls) - 1)
+    assert all(r.headers["x-goog-api-key"] == "fixture-credential-only" for r in calls[:4])
+    if redirect:
+        assert not {"x-goog-api-key", "authorization", "cookie"}.intersection(calls[-1].headers)
+
+
+@pytest.mark.parametrize(
+    ("uri", "metadata", "location", "expected"),
+    [
+        ("https://example.invalid/v1beta/files/fixture-01", None, None, []),
+        (DOWNLOAD + "&extra=1", None, None, []),
+        ("files/../fixture-01", None, None, []),
+        (FILE, {"state": "FAILED"}, None, [FILE]),
+        (FILE, {"state": "PROCESSING"}, None, [FILE, FILE]),
+        (FILE, {"state": "ACTIVE", "sizeBytes": str(65 * 1024**2)}, None, [FILE]),
+        (FILE, {"state": "ACTIVE", "name": "files/other"}, None, [FILE]),
+        (FILE, {"state": "ACTIVE"}, "https://example.invalid/video", [FILE, DOWNLOAD]),
+        (
+            FILE,
+            {"state": "ACTIVE"},
+            "https://storage.googleapis.com.evil.invalid/",
+            [FILE, DOWNLOAD],
+        ),
+        (FILE, {"state": "ACTIVE"}, STORAGE, [FILE, DOWNLOAD, STORAGE]),
+        (FILE, {"state": "ACTIVE"}, None, [FILE, DOWNLOAD]),
+    ],
+)
+async def test_uri_rejection_preserves_unknown(
+    tmp_path, monkeypatch, uri, metadata, location, expected
+):
+    monkeypatch.setattr(omni, "POLL_DELAY", 0)
+    monkeypatch.setattr(omni, "POLL_ATTEMPTS", 2)
+    calls = []
+
+    def respond(request):
+        calls.append((request.method, str(request.url)))
+        if request.method == "POST":
+            return uri_result(uri)
+        if str(request.url) == FILE:
+            return httpx.Response(200, json=metadata)
+        if location:
+            return httpx.Response(307, headers={"location": location})
+        return httpx.Response(200, content=b"not a video")
+
+    status, path = await submit_uri(tmp_path, respond)
+    assert status == "unknown" and not path.exists()
+    assert calls == [("POST", ENDPOINT)] + [("GET", url) for url in expected]

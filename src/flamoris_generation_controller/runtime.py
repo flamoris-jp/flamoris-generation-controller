@@ -11,11 +11,19 @@ from .authority import Authority
 from .capabilities import Capability, CapabilityRegistry
 from .comfyui import ComfyUIClient
 from .config import Settings
-from .contracts import INTERNAL_OPERATIONS, OPERATIONS, AssetContent, CallerContext, ControllerError
+from .contracts import (
+    INTERNAL_OPERATIONS,
+    OPERATIONS,
+    AssetContent,
+    CallerContext,
+    ControllerError,
+)
 from .input_uploads import InputUploads
 from .inputs import ManagedInputs
 from .jobs import JobStore
 from .models import ModelCatalog
+from .nano import NanoProvider
+from .omni import OmniProvider
 from .postprocess_comfy import CAPABILITY as POSTPROCESS_CAPABILITY
 from .postprocess_comfy import enabled_templates
 from .providers import ProviderRegistry
@@ -47,7 +55,10 @@ from .yue2_native import NativeMusicConfig
 
 class GenerationController:
     def __init__(
-        self, settings: Settings | None = None, *, transport: httpx.AsyncBaseTransport | None = None
+        self,
+        settings: Settings | None = None,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
     ):
         settings = settings or Settings.from_env()
         self.owner = Authority(settings.output_dir)
@@ -72,6 +83,9 @@ class GenerationController:
                 settings.seedvc_comfy_manifest
                 and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
             )
+            gemini_configured = bool(settings.nano_key_file or settings.nano_api_key)
+            nano_enabled = gemini_configured and settings.nano_monthly_calls != 0
+            omni_enabled = gemini_configured and settings.omni_monthly_calls != 0
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,
@@ -81,6 +95,8 @@ class GenerationController:
                 native_music_config=native_music_config,
                 transcription_enabled=settings.sheetsage2_config is not None,
                 postprocess_templates=postprocess_templates,
+                nano_enabled=nano_enabled,
+                omni_enabled=omni_enabled,
                 seedvc_enabled=seedvc_enabled,
                 declared_comfy_nodes=settings.declared_comfy_nodes,
             )
@@ -90,20 +106,19 @@ class GenerationController:
                 comfyui.input_copies is not None and comfyui.input_copies.available()
             )
             providers = ProviderRegistry((comfyui,))
-            capabilities = CapabilityRegistry(
-                (
-                    Capability(
-                        capability_id="image.generate",
-                        provider_id="comfyui",
-                        runtime_id="janku",
-                        workflow_templates=(
-                            "text-to-image",
-                            "text-to-image-lora",
-                            "registered-comfy",
-                        ),
+            routes = {"image.generate": "comfyui"} if nano_enabled else {}
+            initial = [
+                Capability(
+                    capability_id="image.generate",
+                    provider_id="comfyui",
+                    runtime_id="janku",
+                    workflow_templates=(
+                        "text-to-image",
+                        "text-to-image-lora",
+                        "registered-comfy",
                     ),
                 )
-            )
+            ]
             if {"LoadImage", "CreateVideo", "SaveVideo"} <= set(settings.declared_comfy_nodes) and (
                 {
                     "WanImageToVideo",
@@ -113,13 +128,28 @@ class GenerationController:
                 }
                 & set(settings.declared_comfy_nodes)
             ):
-                capabilities.register(
+                if omni_enabled:
+                    routes["video.generate"] = "comfyui"
+                initial.append(
                     Capability(
                         capability_id="video.generate",
                         provider_id="comfyui",
                         runtime_id="comfyui",
                         workflow_templates=("registered-video",),
                     )
+                )
+            capabilities = CapabilityRegistry(tuple(initial), legacy_routes=routes)
+            if omni_enabled:
+                omni = OmniProvider(settings, transport)
+                providers.register(omni)
+                capabilities.register(
+                    Capability("video.generate", "gemini-omni", "gemini", (omni.model,))
+                )
+            if nano_enabled:
+                nano = NanoProvider(settings, transport)
+                providers.register(nano)
+                capabilities.register(
+                    Capability("image.generate", "gemini", "gemini", ("nano-banana-3",))
                 )
             if settings.irodori_config is not None or settings.irodori_url is not None:
                 providers.register(
@@ -149,7 +179,9 @@ class GenerationController:
             if native_music_config is not None:
                 providers.register(NativeMusicProvider(client, catalog, native_music_config))
                 for template, operation in zip(
-                    NATIVE_MUSIC_TEMPLATES, ("music.compose", "music.native.generate"), strict=True
+                    NATIVE_MUSIC_TEMPLATES,
+                    ("music.compose", "music.native.generate"),
+                    strict=True,
                 ):
                     capabilities.register(
                         Capability(
@@ -204,7 +236,9 @@ class GenerationController:
             jobs = JobStore(workflows, providers, capabilities, settings.output_dir, retention)
 
             transfers = AssetTransfers(
-                jobs, max_bytes=settings.transfer_max_bytes, disk_bytes=settings.transfer_disk_bytes
+                jobs,
+                max_bytes=settings.transfer_max_bytes,
+                disk_bytes=settings.transfer_disk_bytes,
             )
 
             inputs = ManagedInputs(transfers, settings.output_dir / "managed-inputs")
@@ -212,6 +246,10 @@ class GenerationController:
             # Provider construction precedes JobStore/ManagedInputs because the input lease
             # validates the shared Hub reservation. Wire the adapter only after both exist.
             comfyui.managed_inputs = inputs
+            if omni_enabled:
+                omni.managed_inputs = inputs
+            if nano_enabled:
+                nano.managed_inputs = inputs
             if settings.irodori_url is not None:
                 providers.get("irodori").managed_inputs = inputs
             if sheetsage2 is not None:
@@ -259,7 +297,10 @@ class GenerationController:
         return {
             "healthy": True,
             "version": __version__,
-            "deployment": {"reservation_scope": "process", "single_instance_required": True},
+            "deployment": {
+                "reservation_scope": "process",
+                "single_instance_required": True,
+            },
             "controller": {"api_version": 1, "authority_lock": "output-root"},
             **self.jobs.activity(),
             "providers": provider_health,
