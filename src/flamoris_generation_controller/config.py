@@ -84,10 +84,12 @@ class Settings(BaseModel):
     seedvc_comfy_manifest: str | None = Field(default=None, pattern=r"^sha256:[a-f0-9]{64}$")
 
     nano_key_file: Path | None = None
+    omni_monthly_calls: int = Field(default=0, ge=0, le=10000)
     nano_monthly_calls: int = Field(default=0, ge=0, le=10000)
 
     env_fields: ClassVar[dict[str, str]] = {
         "NANO_KEY_FILE": "nano_key_file",
+        "OMNI_MONTHLY_CALLS": "omni_monthly_calls",
         "NANO_MONTHLY_CALLS": "nano_monthly_calls",
         "COMFYUI_URL": "comfyui_url",
         "MODEL_ROOT": "model_root",

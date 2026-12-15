@@ -29,3 +29,24 @@ Keep configuration and credentials available until active jobs are reconciled.
 No automatic fallback. Output estimates exclude inputs, thinking and taxes.
 
 [Google image API](https://ai.google.dev/gemini-api/docs/image-generation)
+
+## Video with Gemini Omni Flash
+
+Set FLAMORIS_OMNI_MONTHLY_CALLS separately. Zero (default) disables video even
+when paid images are enabled. Reuses FLAMORIS_NANO_KEY_FILE. Usage counts are
+separate. Both providers use the same Controller reservation and managed inputs.
+Use workflows.build and jobs.submit once, then poll as for images.
+
+```json
+{"template":"gemini-omni-1.2-flash","parameters":{"prompt":"A single tracking shot over a meadow","mode":"text","duration":3,"resolution":"360p","aspect_ratio":"16:9","references":[],"accept_google_charge":true}}
+```
+
+Video schema 17 supports text (zero images), start (one), frames (first and last)
+and references (one to four ordered images). Frame intent is expressed in
+the prompt. Duration is 3–15 whole seconds, capped at 10 for frames. Choose
+16:9 or 9:16 at 360p, 720p or upscaled 1080p. Inline MP4 only, maximum 64 MiB,
+H.264 with optional AAC. Large responses can exceed upstream inline limits.
+No URI fetch, remote persistence request, extension or video editing. The
+10-second postprocessing input bound remains unchanged. A timeout or invalid
+response stays unknown. Never auto-resubmit. See the
+[Google Omni guide](https://ai.google.dev/gemini-api/docs/omni).

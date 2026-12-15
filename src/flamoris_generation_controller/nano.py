@@ -115,10 +115,21 @@ def decode_response(raw, transparent):
 
 class NanoProvider:
     provider_id = "gemini"
+    model = MODEL
+    operation = "image.generate"
+    recipe = NanoRecipe
+    usage = "nano-usage"
+    filename = "000.png"
+    timeout = 180
+    response_limit = LIMIT
+
+    @staticmethod
+    def monthly_limit(settings):
+        return settings.nano_monthly_calls
 
     def __init__(self, settings, transport=None):
         self.root = settings.output_dir
-        self.limit = settings.nano_monthly_calls
+        self.limit = self.monthly_limit(settings)
         with settings.nano_key_file.open("rb") as key_file:
             key = key_file.read(1025).strip()
         if not re.fullmatch(rb"[a-zA-Z0-9._-]{16,1024}", key) or not self.limit:
@@ -129,12 +140,12 @@ class NanoProvider:
         self.managed_inputs = None
 
     async def health(self):
-        return ProviderHealth(True, {"model": MODEL, "external_paid": True})
+        return ProviderHealth(True, {"model": self.model, "external_paid": True})
 
     def reserve(self, job_id):
         # Single Controller owner and single active job. Count attempts before network IO.
         name = datetime.now(UTC).strftime("%Y-%m.json")
-        with AssetFiles(self.root, "nano-usage") as files:
+        with AssetFiles(self.root, self.usage) as files:
             raw = files.read(name, 2 * 1024**2)
             entries = json.loads(raw) if raw is not None else []
             if type(entries) is not list or len(entries) >= self.limit or job_id in entries:
@@ -142,7 +153,7 @@ class NanoProvider:
             files.write(name, json.dumps([*entries, job_id]).encode())
 
     async def submit(self, request, job_id):
-        if request.operation != "image.generate" or not isinstance(request.payload, NanoRecipe):
+        if request.operation != self.operation or not isinstance(request.payload, self.recipe):
             raise SubmissionRejected("Invalid Gemini recipe")
         p = request.payload.parameters
         parts = [{"type": "text", "text": p.prompt}]
@@ -177,8 +188,9 @@ class NanoProvider:
         self.tasks[job_id] = asyncio.create_task(self.generate(job_id, parts, p))
         return ProviderJob(job_id, metadata)
 
-    async def generate(self, job_id, parts, p):
-        body = {
+    @staticmethod
+    def body(parts, p):
+        return {
             "model": MODEL,
             "store": False,
             "input": parts,
@@ -190,6 +202,13 @@ class NanoProvider:
                 "background": "transparent" if p.transparent else "opaque",
             },
         }
+
+    @staticmethod
+    def decode(raw, p):
+        return decode_response(raw, p.transparent)
+
+    async def generate(self, job_id, parts, p):
+        body = self.body(parts, p)
         headers = {
             "x-goog-api-key": self.key.get_secret_value(),
             "Api-Revision": "2026-05-20",
@@ -197,9 +216,12 @@ class NanoProvider:
         }
         try:
             async with (
-                asyncio.timeout(210),
+                asyncio.timeout(self.timeout + 30),
                 httpx.AsyncClient(
-                    transport=self.transport, trust_env=False, timeout=180, follow_redirects=False
+                    transport=self.transport,
+                    trust_env=False,
+                    timeout=self.timeout,
+                    follow_redirects=False,
                 ) as client,
                 client.stream("POST", ENDPOINT, json=body, headers=headers) as result,
             ):
@@ -210,12 +232,12 @@ class NanoProvider:
                     return JobSnapshot("unknown")
                 raw = bytearray()
                 async for block in result.aiter_bytes():
-                    if len(raw) + len(block) > LIMIT:
+                    if len(raw) + len(block) > self.response_limit:
                         return JobSnapshot("unknown")
                     raw.extend(block)
-            png = await asyncio.to_thread(decode_response, raw, p.transparent)
+            data = await asyncio.to_thread(self.decode, raw, p)
             with AssetFiles(self.root, job_id) as files:
-                files.write("000.png", png, replace=False)
+                files.write(self.filename, data, replace=False)
             return self.completed()
         except Exception:
             return JobSnapshot("unknown", {"code": "gemini_outcome_unknown"})
@@ -230,7 +252,7 @@ class NanoProvider:
         if task:
             return task.result() if task.done() else JobSnapshot("running")
         with AssetFiles(self.root, execution_id) as files:
-            if files.size("000.png"):
+            if files.size(self.filename):
                 return self.completed()
         return JobSnapshot("unknown")
 
@@ -241,7 +263,7 @@ class NanoProvider:
     async def materialize(self, execution_id, output_id):
         if output_id == "0":
             with AssetFiles(self.root, execution_id, create=False) as files:
-                data = files.read("000.png", 64 * 1024**2)
+                data = files.read(self.filename, 64 * 1024**2)
                 if data:
                     return data
         raise ProviderError("Gemini output unavailable")

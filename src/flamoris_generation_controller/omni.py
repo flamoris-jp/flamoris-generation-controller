@@ -1,0 +1,165 @@
+"""Bounded Gemini Omni Flash video workflow using the shared paid transport."""
+
+import base64
+import io
+import json
+from typing import Annotated, Literal
+
+import av
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from .nano import NanoProvider
+from .providers.base import JobSnapshot, OutputRole, ProviderOutput
+
+MODEL = "gemini-omni-1.2-flash"
+RATES = {"360p": 23000, "720p": 70000, "1080p": 104000}
+
+
+class OmniParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    prompt: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    aspect_ratio: Literal["16:9", "9:16"] = "16:9"
+    resolution: Literal["360p", "720p", "1080p"] = "720p"
+    duration: int = Field(ge=3, le=15)
+    mode: Literal["text", "start", "frames", "references"]
+    references: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=4
+    )
+    accept_google_charge: bool
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        counts = {"text": (0,), "start": (1,), "frames": (2,), "references": (1, 2, 3, 4)}
+        if (
+            not self.accept_google_charge
+            or len(self.references) not in counts[self.mode]
+            or (self.mode == "frames" and self.duration > 10)
+        ):
+            raise ValueError("Check Gemini video mode, duration, references and payment consent")
+        return self
+
+
+class OmniRecipe(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    schema_version: Literal[17] = 17
+    template: Literal["gemini-omni-1.2-flash"] = MODEL
+    parameters: OmniParameters
+
+
+def descriptor():
+    return {
+        "id": MODEL,
+        "provider_id": "gemini-omni",
+        "capability_id": "video.generate",
+        "schema_version": 17,
+        "model": MODEL,
+        "external_paid": True,
+        "estimated_output_micro_usd_per_second": RATES.copy(),
+        "parameters": OmniParameters.model_json_schema(),
+    }
+
+
+def validate_mp4(data, p):
+    if not 12 <= len(data) <= 64 * 1024**2 or data[4:8] != b"ftyp":
+        raise ValueError("Expected a bounded MP4")
+    width = {"360p": 640, "720p": 1280, "1080p": 1920}[p.resolution]
+    size = (width, width * 9 // 16)
+    if p.aspect_ratio == "9:16":
+        size = size[::-1]
+    with av.open(io.BytesIO(data), mode="r", format="mov") as container:
+        video = list(container.streams.video)
+        audio = list(container.streams.audio)
+        if len(video) != 1 or len(audio) > 1 or len(container.streams) != 1 + len(audio):
+            raise ValueError("Unexpected video streams")
+        stream = video[0]
+        if (
+            stream.codec_context.name != "h264"
+            or (stream.width, stream.height) != size
+            or not stream.average_rate
+            or not 1 <= stream.average_rate <= 60
+            or not stream.duration
+            or abs(stream.duration * stream.time_base - p.duration) > 0.25
+        ):
+            raise ValueError("Unexpected video geometry or duration")
+        if audio:
+            codec = audio[0].codec_context
+            if (
+                codec.name != "aac"
+                or codec.channels not in (1, 2)
+                or not 8000 <= codec.sample_rate <= 48000
+            ):
+                raise ValueError("Unexpected audio format")
+        frames = samples = 0
+        for packet in container.demux():
+            for frame in packet.decode():
+                if packet.stream.index == stream.index:
+                    frames += 1
+                    if frames > 920 or (frame.width, frame.height) != size:
+                        raise ValueError("Unexpected frame data")
+                else:
+                    samples += frame.samples
+                    if samples > 16 * 48000:
+                        raise ValueError("Audio exceeds clip bounds")
+        if abs(frames / stream.average_rate - p.duration) > 0.25:
+            raise ValueError("Incomplete clip")
+        if audio and abs(samples / codec.sample_rate - p.duration) > 0.5:
+            raise ValueError("Audio duration mismatch")
+    return data
+
+
+class OmniProvider(NanoProvider):
+    provider_id = "gemini-omni"
+    model = MODEL
+    operation = "video.generate"
+    recipe = OmniRecipe
+    usage = "omni-usage"
+    filename = "000.mp4"
+    timeout = 600
+    response_limit = 88 * 1024**2
+
+    @staticmethod
+    def monthly_limit(settings):
+        return settings.omni_monthly_calls
+
+    @staticmethod
+    def body(parts, p):
+        directions = {
+            "text": "",
+            "start": "Use the supplied image as the first frame. ",
+            "frames": "Interpolate from the first image to the second as the last frame. ",
+            "references": "Use these images as visual references, not fixed keyframes. ",
+        }
+        prompt = {"type": "text", "text": directions[p.mode] + p.prompt}
+        return {
+            "model": MODEL,
+            "store": False,
+            "input": [*parts[1:], prompt],
+            "response_format": {
+                "type": "video",
+                "duration": f"{p.duration}s",
+                "resolution": p.resolution,
+                "aspect_ratio": p.aspect_ratio,
+            },
+        }
+
+    @staticmethod
+    def decode(raw, p):
+        response = json.loads(raw)
+        if response.get("status") != "completed":
+            raise ValueError("No completed video")
+        videos = [
+            item
+            for step in response["steps"]
+            if step["type"] == "model_output"
+            for item in step["content"]
+            if item["type"] == "video"
+        ]
+        if len(videos) != 1 or videos[0]["mime_type"] != "video/mp4":
+            raise ValueError("Expected one MP4")
+        return validate_mp4(base64.b64decode(videos[0]["data"], validate=True), p)
+
+    @staticmethod
+    def completed():
+        role = OutputRole("video", "video_clip")
+        output = ProviderOutput("0", "000.mp4", "video", "video/mp4", role)
+        return JobSnapshot("completed", outputs=(output,))
