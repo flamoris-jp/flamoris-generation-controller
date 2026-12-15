@@ -130,11 +130,16 @@ class NanoProvider:
     def __init__(self, settings, transport=None):
         self.root = settings.output_dir
         self.limit = self.monthly_limit(settings)
-        with settings.nano_key_file.open("rb") as key_file:
-            key = key_file.read(1025).strip()
-        if not re.fullmatch(rb"[a-zA-Z0-9._-]{16,1024}", key) or not self.limit:
-            raise ValueError("Configure a Gemini key file and positive monthly call limit")
-        self.key = SecretStr(key.decode())
+        if (settings.nano_key_file is None) == (settings.nano_api_key is None) or not self.limit:
+            raise ValueError("Configure one Gemini credential and a positive monthly call limit")
+        if settings.nano_key_file is not None:
+            with settings.nano_key_file.open("rb") as key_file:
+                key = key_file.read(1025).strip()
+            if not re.fullmatch(rb"[a-zA-Z0-9._-]{16,1024}", key):
+                raise ValueError("Invalid Gemini credential")
+            self.key = SecretStr(key.decode())
+        else:
+            self.key = settings.nano_api_key
         self.transport = transport
         self.tasks = {}
         self.managed_inputs = None
@@ -203,9 +208,8 @@ class NanoProvider:
             },
         }
 
-    @staticmethod
-    def decode(raw, p):
-        return decode_response(raw, p.transparent)
+    async def decode_result(self, client, raw, p):
+        return await asyncio.to_thread(decode_response, raw, p.transparent)
 
     async def generate(self, job_id, parts, p):
         body = self.body(parts, p)
@@ -235,7 +239,7 @@ class NanoProvider:
                     if len(raw) + len(block) > self.response_limit:
                         return JobSnapshot("unknown")
                     raw.extend(block)
-            data = await asyncio.to_thread(self.decode, raw, p)
+                data = await self.decode_result(client, raw, p)
             with AssetFiles(self.root, job_id) as files:
                 files.write(self.filename, data, replace=False)
             return self.completed()

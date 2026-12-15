@@ -74,8 +74,9 @@ class GenerationController:
                 settings.seedvc_comfy_manifest
                 and REQUIRED_NODES <= set(settings.declared_comfy_nodes)
             )
-            nano_enabled = bool(settings.nano_key_file and settings.nano_monthly_calls)
-            omni_enabled = bool(settings.nano_key_file and settings.omni_monthly_calls)
+            gemini_configured = bool(settings.nano_key_file or settings.nano_api_key)
+            nano_enabled = gemini_configured and settings.nano_monthly_calls > 0
+            omni_enabled = gemini_configured and settings.omni_monthly_calls > 0
             workflows = WorkflowStore(
                 catalog,
                 settings.workflow_dir,

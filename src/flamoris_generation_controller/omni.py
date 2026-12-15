@@ -1,11 +1,15 @@
 """Bounded Gemini Omni Flash video workflow using the shared paid transport."""
 
+import asyncio
 import base64
+import contextlib
 import io
 import json
+import re
 from typing import Annotated, Literal
 
 import av
+import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .nano import NanoProvider
@@ -13,6 +17,14 @@ from .providers.base import JobSnapshot, OutputRole, ProviderOutput
 
 MODEL = "gemini-omni-1.2-flash"
 RATES = {"360p": 23000, "720p": 70000, "1080p": 104000}
+FILE_API = "https://generativelanguage.googleapis.com/v1beta/files/"
+FILE_URI = re.compile(
+    r"(?:https://generativelanguage\.googleapis\.com/v1beta/)?"
+    r"files/([A-Za-z0-9_-]{1,128})(?::download(?:\?alt=media)?)?"
+)
+MP4_LIMIT = 64 * 1024**2
+POLL_ATTEMPTS = 24
+POLL_DELAY = 5
 
 
 class OmniParameters(BaseModel):
@@ -60,7 +72,7 @@ def descriptor():
 
 
 def validate_mp4(data, p):
-    if not 12 <= len(data) <= 64 * 1024**2 or data[4:8] != b"ftyp":
+    if not 12 <= len(data) <= MP4_LIMIT or data[4:8] != b"ftyp":
         raise ValueError("Expected a bounded MP4")
     width = {"360p": 640, "720p": 1280, "1080p": 1920}[p.resolution]
     size = (width, width * 9 // 16)
@@ -107,6 +119,21 @@ def validate_mp4(data, p):
     return data
 
 
+async def _read_file_response(response, limit):
+    if (
+        response.status_code != 200
+        or response.headers.get("content-encoding", "identity") != "identity"
+        or int(response.headers.get("content-length", "0")) > limit
+    ):
+        raise ValueError("Unexpected Gemini file response")
+    data = bytearray()
+    async for block in response.aiter_bytes():
+        if len(data) + len(block) > limit:
+            raise ValueError("Gemini file exceeds limit")
+        data.extend(block)
+    return bytes(data)
+
+
 class OmniProvider(NanoProvider):
     provider_id = "gemini-omni"
     model = MODEL
@@ -136,6 +163,7 @@ class OmniProvider(NanoProvider):
             "input": [*parts[1:], prompt],
             "response_format": {
                 "type": "video",
+                "delivery": "uri",
                 "duration": f"{p.duration}s",
                 "resolution": p.resolution,
                 "aspect_ratio": p.aspect_ratio,
@@ -143,7 +171,7 @@ class OmniProvider(NanoProvider):
         }
 
     @staticmethod
-    def decode(raw, p):
+    def _video_result(raw):
         response = json.loads(raw)
         if response.get("status") != "completed":
             raise ValueError("No completed video")
@@ -156,7 +184,68 @@ class OmniProvider(NanoProvider):
         ]
         if len(videos) != 1 or videos[0]["mime_type"] != "video/mp4":
             raise ValueError("Expected one MP4")
-        return validate_mp4(base64.b64decode(videos[0]["data"], validate=True), p)
+        video = videos[0]
+        if bool(video.get("data")) == bool(video.get("uri")):
+            raise ValueError("Expected a single video source")
+        if video.get("data"):
+            return base64.b64decode(video["data"], validate=True)
+        # Only the file ID is reusable. Never send a credential to a model-provided URL.
+        match = FILE_URI.fullmatch(video["uri"])
+        if not match:
+            raise ValueError("Unexpected Gemini file reference")
+        return match[1]
+
+    async def _download(self, client, file_id):
+        url = FILE_API + file_id
+        headers = {"x-goog-api-key": self.key.get_secret_value(), "Accept-Encoding": "identity"}
+        for attempt in range(POLL_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(POLL_DELAY)
+            async with client.stream("GET", url, headers=headers) as response:
+                metadata = json.loads(await _read_file_response(response, 64 * 1024))
+            if (
+                metadata.get("name", "files/" + file_id) != "files/" + file_id
+                or metadata.get("mimeType", "video/mp4") != "video/mp4"
+                or int(metadata.get("sizeBytes", 0)) > MP4_LIMIT
+            ):
+                raise ValueError("Unexpected Gemini video metadata")
+            if metadata.get("state") == "ACTIVE":
+                break
+            if metadata.get("state") != "PROCESSING":
+                raise ValueError("Gemini video unavailable")
+        else:
+            raise ValueError("Gemini video not ready")
+
+        async with client.stream("GET", url + ":download?alt=media", headers=headers) as response:
+            if response.status_code not in (301, 302, 303, 307, 308):
+                return await _read_file_response(response, MP4_LIMIT)
+            location = response.headers["location"]
+        # One HTTPS handoff only. Use a fresh unsigned request, without client cookies
+        # or default headers. Avoid logging signed download URLs via HTTPX's client.
+        if (
+            not location.startswith("https://storage.googleapis.com/")
+            or self.key.get_secret_value() in location
+            or "#" in location
+        ):
+            raise ValueError("Unexpected Gemini file redirect")
+        request = httpx.Request("GET", location, headers={"Accept-Encoding": "identity"})
+        transport = (
+            contextlib.nullcontext(self.transport)
+            if self.transport is not None
+            else httpx.AsyncHTTPTransport(trust_env=False)
+        )
+        async with transport as remote:
+            response = await remote.handle_async_request(request)
+            try:
+                return await _read_file_response(response, MP4_LIMIT)
+            finally:
+                await response.aclose()
+
+    async def decode_result(self, client, raw, p):
+        video = await asyncio.to_thread(self._video_result, raw)
+        if isinstance(video, str):
+            video = await self._download(client, video)
+        return await asyncio.to_thread(validate_mp4, video, p)
 
     @staticmethod
     def completed():

@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.1.0 adds [opt-in Google image and video workflows](docs/NANO_BANANA.md). Call limits are separate. Default configuration does not send media to Google.
+
 **2.0.0 removes standalone YuE2 execution.** Review the [migration steps](docs/YUE2_NATIVE_MUSIC.md#standalone-migration) before upgrading. ComfyUI composition and music generation keep their schema-15 templates.
 
 Version 1.6.0 adds [native ComfyUI YuE2 composition and music](docs/YUE2_NATIVE_MUSIC.md), alongside the existing LTX/SeedVR2/RIFE/SeedVC profiles. Native YuE2 remains opt-in; operator model/node approval and real GPU/browser acceptance are separate.

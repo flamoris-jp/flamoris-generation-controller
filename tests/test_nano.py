@@ -3,18 +3,101 @@ import base64
 import hashlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
+import pytest
 from PIL import Image
+from pydantic import SecretStr, ValidationError
 
 from flamoris_generation_controller.config import Settings
 from flamoris_generation_controller.nano import ENDPOINT, TEMPLATE
+from flamoris_generation_controller.omni import MODEL as VIDEO_MODEL
 from flamoris_generation_controller.providers.base import SubmissionRejected
 from flamoris_generation_controller.runtime import GenerationController
+
+
+async def test_env_credentials_cover_image_and_video(tmp_path):
+    secret = "fixture-environment-token"
+    env = {
+        "FLAMORIS_NANO_API_KEY": secret,
+        "FLAMORIS_NANO_KEY_FILE": "",
+        "FLAMORIS_NANO_MONTHLY_CALLS": "1",
+        "FLAMORIS_OMNI_MONTHLY_CALLS": "1",
+    }
+    with patch.dict(os.environ, env, clear=True):
+        settings = Settings.from_env(output_dir=tmp_path / "out", workflow_dir=tmp_path / "recipes")
+    assert isinstance(settings.nano_api_key, SecretStr)
+    assert secret not in repr(settings)
+    assert "nano_api_key" not in settings.model_dump()
+    assert "nano_api_key" not in settings.model_dump_json()
+    # Shared host projects the Controller fields directly instead of serializing settings.
+    core = Settings.model_validate({k: getattr(settings, k) for k in Settings.model_fields})
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(403)
+
+    c = GenerationController(core, transport=httpx.MockTransport(respond))
+    try:
+        assert secret not in str(c.workflows.list())
+        for template, provider, extra in (
+            (TEMPLATE, "gemini", {}),
+            (VIDEO_MODEL, "gemini-omni", {"duration": 3, "mode": "text"}),
+        ):
+            params = {"prompt": "Ocean", "accept_google_charge": True, **extra}
+            workflow = c.workflows.build(template, params)
+            job = await c.jobs.submit(workflow["workflow_id"])
+            await c.providers.get(provider).close()
+            result = await c.jobs.result(job["job_id"])
+            assert result["status"] == "failed" and secret not in str(result)
+        assert len(calls) == 2
+        for req in calls:
+            assert str(req.url) == ENDPOINT
+            assert req.headers["x-goog-api-key"] == secret
+            assert secret.encode() not in req.content
+    finally:
+        await c.close()
+
+
+async def test_blank_environment_key_keeps_paid_routes_disabled(tmp_path):
+    with patch.dict(os.environ, {"FLAMORIS_NANO_API_KEY": "  "}, clear=True):
+        settings = Settings.from_env(
+            output_dir=tmp_path / "out",
+            workflow_dir=tmp_path / "recipes",
+            nano_monthly_calls=1,
+            omni_monthly_calls=1,
+        )
+    c = GenerationController(settings)
+    try:
+        assert settings.nano_api_key is None
+        templates = {item["id"] for item in c.workflows.list()["descriptors"]}
+        assert not templates.intersection({TEMPLATE, VIDEO_MODEL})
+    finally:
+        await c.close()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"nano_key_file": "/fake-secret-path"},
+        {"nano_api_key": "invalid fixture-token"},
+        {"irodori_url": "http://localhost", "irodori_config": "fixture.json"},
+    ],
+)
+def test_invalid_credentials_do_not_leak_in_validation(overrides):
+    env = {"FLAMORIS_NANO_API_KEY": "synthetic-fixture-token"}
+    with patch.dict(os.environ, env, clear=True), pytest.raises(ValidationError) as error:
+        Settings.from_env(**overrides)
+    for detail in (str(error.value), repr(error.value), error.value.json()):
+        assert "fixture-token" not in detail
+        assert "/fake-secret-path" not in detail
 
 
 class NanoTest(unittest.IsolatedAsyncioTestCase):

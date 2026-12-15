@@ -1,9 +1,11 @@
 # Nano Banana 3
 
 Optional paid image route on the shared Controller. Existing ComfyUI routes stay local.
-Configure FLAMORIS_NANO_KEY_FILE with an operator-only secret file outside managed
-content and FLAMORIS_NANO_MONTHLY_CALLS with a positive integer up to 10000.
-Both are required. No endpoint overrides. Restart the shared host after changes.
+Choose exactly one credential source. Set FLAMORIS_NANO_KEY_FILE to an operator-only
+secret file outside managed content, or set FLAMORIS_NANO_API_KEY in a protected
+service environment. Docker administrators can inspect container variables.
+Set FLAMORIS_NANO_MONTHLY_CALLS to 1–10000 to enable images. Video has an independent
+limit. Recreate the service after environment changes. No endpoint overrides.
 Only enable on a trusted service whose generation callers are authorized to spend
 and transfer prompts and references to Google. Health reports configuration,
 not key validity. A non-generating GET of /v1beta/models/gemini-nano-banana-3
@@ -33,7 +35,7 @@ No automatic fallback. Output estimates exclude inputs, thinking and taxes.
 ## Video with Gemini Omni Flash
 
 Set FLAMORIS_OMNI_MONTHLY_CALLS separately. Zero (default) disables video even
-when paid images are enabled. Reuses FLAMORIS_NANO_KEY_FILE. Usage counts are
+when paid images are enabled. Reuses the image provider credential. Usage counts are
 separate. Both providers use the same Controller reservation and managed inputs.
 Use workflows.build and jobs.submit once, then poll as for images.
 
@@ -44,9 +46,10 @@ Use workflows.build and jobs.submit once, then poll as for images.
 Video schema 17 supports text (zero images), start (one), frames (first and last)
 and references (one to four ordered images). Frame intent is expressed in
 the prompt. Duration is 3–15 whole seconds, capped at 10 for frames. Choose
-16:9 or 9:16 at 360p, 720p or upscaled 1080p. Inline MP4 only, maximum 64 MiB,
-H.264 with optional AAC. Large responses can exceed upstream inline limits.
-No URI fetch, remote persistence request, extension or video editing. The
-10-second postprocessing input bound remains unchanged. A timeout or invalid
+16:9 or 9:16 at 360p, 720p or upscaled 1080p. The service requests URI delivery. Google Files temporarily stores the clip even
+when interaction storage is disabled. The service checks readiness and downloads
+the MP4 through the Google Files API. Only validated H.264 with optional AAC up
+to 64 MiB is accepted. An inline response is also accepted. No video editing or
+extension is requested. The 10-second postprocessing input bound remains unchanged. A timeout or invalid
 response stays unknown. Never auto-resubmit. See the
 [Google Omni guide](https://ai.google.dev/gemini-api/docs/omni).
