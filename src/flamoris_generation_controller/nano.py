@@ -164,11 +164,13 @@ class NanoProvider:
                         if total > 12 * 1024**2:
                             raise ValueError("Oversize request")
                         metadata[name] = dict(meta)
-                        parts.append({
-                            "type": "image",
-                            "mime_type": "image/png",
-                            "data": base64.b64encode(png).decode(),
-                        })
+                        parts.append(
+                            {
+                                "type": "image",
+                                "mime_type": "image/png",
+                                "data": base64.b64encode(png).decode(),
+                            }
+                        )
             self.reserve(job_id)
         except Exception:
             raise SubmissionRejected("Check Gemini references and monthly call limit") from None
