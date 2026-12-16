@@ -233,7 +233,8 @@ class OmniProvider(NanoProvider):
         }
         return {
             "model": MODEL,
-            "store": False,
+            # Hosted URI delivery requires interaction storage.
+            "store": True,
             "input": [*parts[1:], prompt],
             "response_format": {
                 "type": "video",

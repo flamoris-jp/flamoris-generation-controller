@@ -83,7 +83,7 @@ async def test_video_persistence_and_independent_budget(tmp_path):
         assert result["status"] == "completed"
         assert result["outputs"][0]["role"] == "video_clip"
         assert (settings.output_dir / job["job_id"] / "000.mp4").read_bytes() == data
-        assert calls[0]["model"] == MODEL and calls[0]["store"] is False
+        assert calls[0]["model"] == MODEL and calls[0]["store"] is True
         with pytest.raises(SubmissionRejected):
             await c.jobs.submit(workflow)
         assert len(calls) == 1
@@ -126,6 +126,9 @@ async def submit_uri(tmp_path, respond):
         assert (c.jobs._active_job_id is not None) == (result["status"] == "unknown")
         usage = list((cfg.output_dir / "omni-usage").glob("*.json"))
         assert len(usage) == 1 and json.loads(usage[0].read_text()) == [job["job_id"]]
+        if result["status"] == "failed":
+            assert result["error"]["reason"] == "invalid_argument"
+            assert "private prompt" not in str(result)
         return result["status"], cfg.output_dir / job["job_id"] / "000.mp4"
     finally:
         await c.close()
@@ -209,3 +212,15 @@ async def test_uri_rejection_preserves_unknown(
     status, path = await submit_uri(tmp_path, respond)
     assert status == "unknown" and not path.exists()
     assert calls == [("POST", ENDPOINT)] + [("GET", url) for url in expected]
+
+
+@pytest.mark.asyncio
+async def test_bad_request_is_sanitized(tmp_path):
+    def respond(request):
+        assert json.loads(request.content)["store"] is True
+        return httpx.Response(
+            400, json={"error": {"status": "INVALID_ARGUMENT", "message": "private prompt"}}
+        )
+
+    status, path = await submit_uri(tmp_path, respond)
+    assert status == "failed" and not path.exists()

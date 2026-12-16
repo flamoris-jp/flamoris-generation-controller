@@ -42,7 +42,7 @@ def test_visual_roles_and_old_contract():
     assert "video/mp4" not in types["reference_0"]
     for mode, count in [("extend", 1), ("edit", 1), ("storyboard", 4), ("motion", 2)]:
         body = OmniProvider.body([{}, {"type": "video"}], options(mode, count, silent=True))
-        assert not body["store"]
+        assert body["store"] is True
         assert "silent" in body["input"][-1]["text"]
 
 
