@@ -34,7 +34,7 @@ class OmniParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     prompt: str = Field(min_length=1, max_length=4000, pattern=r"\S")
     aspect_ratio: Literal["16:9", "9:16"] = "16:9"
-    resolution: Literal["360p", "720p", "1080p"] = "720p"
+    resolution: Literal["360p", "720p", "1080p"] = "1080p"
     duration: int = Field(ge=3, le=15)
     mode: Literal[
         "text",
