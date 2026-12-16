@@ -34,6 +34,10 @@ def test_frames_and_confirmation():
     parts = [{}, {"type": "image", "data": "first"}, {"type": "image", "data": "last"}]
     body = OmniProvider.body(parts, OmniParameters(**args))
     assert body["input"][:2] == parts[1:]
+    assert body["response_format"]["resolution"] == "1080p"
+    for explicit in ("360p", "720p", "1080p"):
+        request = OmniProvider.body(parts, OmniParameters(**args, resolution=explicit))
+        assert request["response_format"]["resolution"] == explicit
     assert body["response_format"]["duration"] == "10s"
     assert body["response_format"]["delivery"] == "uri"
     for patch in (

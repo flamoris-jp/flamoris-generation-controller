@@ -41,13 +41,13 @@ separate. Both providers use the same Controller reservation and managed inputs.
 Use workflows.build and jobs.submit once, then poll as for images.
 
 ```json
-{"template":"gemini-omni-1.2-flash","parameters":{"prompt":"A single tracking shot over a meadow","mode":"text","duration":3,"resolution":"360p","aspect_ratio":"16:9","references":[],"accept_google_charge":true}}
+{"template":"gemini-omni-1.2-flash","parameters":{"prompt":"A single tracking shot over a meadow","mode":"text","duration":3,"resolution":"1080p","aspect_ratio":"16:9","references":[],"accept_google_charge":true}}
 ```
 
 Video schema 17 supports text (zero images), start (one), frames (first and last)
 and references (one to four ordered images). Frame intent is expressed in
 the prompt. Duration is 3–15 whole seconds, capped at 10 for frames. Choose
-16:9 or 9:16 at 360p, 720p or upscaled 1080p. The service requests URI delivery. Google hosts the clip and stores the video interaction (store=true) for URI delivery. Image requests retain store=false. The service checks readiness and downloads
+16:9 or 9:16 at 360p, 720p or upscaled 1080p (default). The service requests URI delivery. Google hosts the clip and stores the video interaction (store=true) for URI delivery. Image requests retain store=false. The service checks readiness and downloads
 the MP4 through the Google Files API. Only validated H.264 with optional AAC up
 to 64 MiB is accepted. An inline response is also accepted. No video editing or
 extension is requested. The 10-second postprocessing input bound remains unchanged. A timeout or invalid
