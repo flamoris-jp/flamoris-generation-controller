@@ -11,7 +11,15 @@ from typing import Annotated, Literal
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .asset_files import AssetFiles
 from .providers.base import (
@@ -41,6 +49,26 @@ class NanoParameters(BaseModel):
         default_factory=list, max_length=4
     )
     accept_google_charge: bool = Field(strict=True)
+
+    mask_edit: bool = False
+    layers: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if not self.layers:
+            result.pop("layers", None)
+        if not self.mask_edit:
+            result.pop("mask_edit", None)
+        return result
+
+    @model_validator(mode="after")
+    def validate_mask(self):
+        if self.layers and (self.transparent or self.mask_edit or len(self.references) != 1):
+            raise ValueError("Provide one unmasked base for layer decomposition")
+        if self.mask_edit and len(self.references) != 2:
+            raise ValueError("Mask editing requires the base and its mask")
+        return self
 
     @field_validator("accept_google_charge")
     @classmethod
@@ -92,7 +120,7 @@ def clean_image(raw, mime, *, output=False, transparent=False):
         return buf.getvalue()
 
 
-def decode_response(raw, transparent):
+def decode_response(raw, transparent, layers=False):
     response = json.loads(raw)
     if response.get("status") != "completed":
         raise ValueError("No completed result")
@@ -103,6 +131,30 @@ def decode_response(raw, transparent):
         for item in step["content"]
         if item["type"] == "image"
     ]
+    if layers:
+        if not 3 <= len(images) <= 6:
+            raise ValueError("Expected 3 to 6 registered layers")
+        result = []
+        total = 0
+        shape = None
+        for i, item in enumerate(images):
+            if item["mime_type"] != "image/png":
+                raise ValueError("Expected PNG layer")
+            data = clean_image(
+                base64.b64decode(item["data"], validate=True),
+                "image/png",
+                output=True,
+                transparent=i > 0,
+            )
+            with Image.open(io.BytesIO(data)) as layer:
+                if shape and shape != layer.size:
+                    raise ValueError("Unregistered layers")
+                shape = layer.size
+            total += len(data)
+            if total > 64 * 1024**2:
+                raise ValueError("Too many layer bytes")
+            result.append(data)
+        return result
     allowed = {"image/png"} if transparent else {"image/jpeg", "image/png"}
     if len(images) != 1 or images[0]["mime_type"] not in allowed:
         raise ValueError("Expected one supported image")
@@ -165,6 +217,14 @@ class NanoProvider:
                 raise SubmissionRejected("Monthly Gemini attempt limit")
             files.write(name, json.dumps([*entries, job_id]).encode())
 
+    @staticmethod
+    def input_types(refs, p):
+        return dict.fromkeys(refs, MIMES)
+
+    @staticmethod
+    def encode_input(raw, mime, p):
+        return "image", "image/png", clean_image(raw, mime)
+
     async def submit(self, request, job_id):
         if request.operation != self.operation or not isinstance(request.payload, self.recipe):
             raise SubmissionRejected("Invalid Gemini recipe")
@@ -176,25 +236,42 @@ class NanoProvider:
             if refs:
                 total = 0
                 async with self.managed_inputs.stage(
-                    job_id, refs, dict.fromkeys(refs, MIMES)
+                    job_id, refs, self.input_types(refs, p)
                 ) as readers:
                     for name, reader in readers.items():
                         meta = reader.metadata
-                        if meta["size_bytes"] > 8 * 1024**2:
+                        limit = 64 if meta["mime_type"] == "video/mp4" else 8
+                        if meta["size_bytes"] > limit * 1024**2:
                             raise ValueError("Oversize input")
                         raw = b"".join([chunk async for chunk in reader.chunks()])
-                        png = await asyncio.to_thread(clean_image, raw, meta["mime_type"])
+                        kind, mime, png = await asyncio.to_thread(
+                            self.encode_input, raw, meta["mime_type"], p
+                        )
                         total += len(png)
                         if total > 12 * 1024**2:
                             raise ValueError("Oversize request")
                         metadata[name] = dict(meta)
                         parts.append(
                             {
-                                "type": "image",
-                                "mime_type": "image/png",
+                                "type": kind,
+                                "mime_type": mime,
                                 "data": base64.b64encode(png).decode(),
                             }
                         )
+            if getattr(p, "mask_edit", False):
+                with (
+                    Image.open(io.BytesIO(base64.b64decode(parts[1]["data"]))) as base,
+                    Image.open(io.BytesIO(base64.b64decode(parts[2]["data"]))) as mask,
+                ):
+                    if base.size != mask.size or mask.convert("L").getextrema() != (
+                        0,
+                        255,
+                    ):
+                        raise ValueError(
+                            "Mask must match the base and include selected and unselected areas"
+                        )
+                for block, role in zip(parts[1:], ("base_image", "mask"), strict=True):
+                    block["annotations"] = [{"type": "image_metadata", "reference_type": role}]
             self.reserve(job_id)
         except Exception:
             raise SubmissionRejected("Check Gemini references and submission status") from None
@@ -203,6 +280,19 @@ class NanoProvider:
 
     @staticmethod
     def body(parts, p):
+        if p.layers:
+            return {
+                "model": MODEL,
+                "store": False,
+                "input": [parts[1], parts[0]],
+                "generation_config": {"thinking_level": "high"},
+                "response_format": {
+                    "type": "image",
+                    "mime_type": "image/png",
+                    "aspect_ratio": p.aspect_ratio,
+                    "image_size": p.image_size,
+                },
+            }
         return {
             "model": MODEL,
             "store": False,
@@ -217,10 +307,11 @@ class NanoProvider:
         }
 
     async def decode_result(self, client, raw, p):
-        return await asyncio.to_thread(decode_response, raw, p.transparent)
+        return await asyncio.to_thread(decode_response, raw, p.transparent, p.layers)
 
     async def generate(self, job_id, parts, p):
         body = self.body(parts, p)
+        timeout = 600 if getattr(p, "layers", False) else self.timeout
         headers = {
             "x-goog-api-key": self.key.get_secret_value(),
             "Api-Revision": "2026-05-20",
@@ -228,11 +319,11 @@ class NanoProvider:
         }
         try:
             async with (
-                asyncio.timeout(self.timeout + 30),
+                asyncio.timeout(timeout + 30),
                 httpx.AsyncClient(
                     transport=self.transport,
                     trust_env=False,
-                    timeout=self.timeout,
+                    timeout=timeout,
                     follow_redirects=False,
                 ) as client,
                 client.stream("POST", ENDPOINT, json=body, headers=headers) as result,
@@ -249,6 +340,12 @@ class NanoProvider:
                     raw.extend(block)
                 data = await self.decode_result(client, raw, p)
             with AssetFiles(self.root, job_id) as files:
+                if isinstance(data, list):
+                    # Publish layer zero last. An incomplete write cannot look complete.
+                    files.write("layer-count", str(len(data)).encode(), replace=False)
+                    for i in reversed(range(len(data))):
+                        files.write(f"{i:03d}.png", data[i], replace=False)
+                    return self.layer_snapshot(len(data))
                 files.write(self.filename, data, replace=False)
             return self.completed()
         except Exception:
@@ -259,11 +356,27 @@ class NanoProvider:
         output = ProviderOutput("0", "000.png", "image", "image/png")
         return JobSnapshot("completed", outputs=(output,))
 
+    @staticmethod
+    def layer_snapshot(count):
+        return JobSnapshot(
+            "completed",
+            outputs=tuple(
+                ProviderOutput(str(i), f"{i:03d}.png", "image", "image/png") for i in range(count)
+            ),
+        )
+
     async def inspect(self, execution_id):
         task = self.tasks.get(execution_id)
         if task:
             return task.result() if task.done() else JobSnapshot("running")
         with AssetFiles(self.root, execution_id) as files:
+            if self.filename == "000.png" and files.size("layer-count"):
+                count = files.read("layer-count", 1)
+                if count in (b"3", b"4", b"5", b"6") and all(
+                    files.size(f"{i:03d}.png") for i in range(int(count))
+                ):
+                    return self.layer_snapshot(int(count))
+                return JobSnapshot("unknown")
             if files.size(self.filename):
                 return self.completed()
         return JobSnapshot("unknown")
@@ -273,6 +386,17 @@ class NanoProvider:
         return await self.inspect(execution_id)
 
     async def materialize(self, execution_id, output_id):
+        if self.filename == "000.png" and output_id in ("1", "2", "3", "4", "5"):
+            with AssetFiles(self.root, execution_id, create=False) as files:
+                count = files.read("layer-count", 1)
+                if (
+                    count in (b"3", b"4", b"5", b"6")
+                    and int(output_id) < int(count)
+                    and files.size("000.png")
+                ):
+                    data = files.read(f"{int(output_id):03d}.png", 64 * 1024**2)
+                    if data:
+                        return data
         if output_id == "0":
             with AssetFiles(self.root, execution_id, create=False) as files:
                 data = files.read(self.filename, 64 * 1024**2)
