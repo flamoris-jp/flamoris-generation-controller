@@ -11,7 +11,15 @@ from typing import Annotated, Literal
 
 import httpx
 from PIL import Image
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 from .asset_files import AssetFiles
 from .providers.base import (
@@ -41,6 +49,21 @@ class NanoParameters(BaseModel):
         default_factory=list, max_length=4
     )
     accept_google_charge: bool = Field(strict=True)
+
+    mask_edit: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if not self.mask_edit:
+            result.pop("mask_edit", None)
+        return result
+
+    @model_validator(mode="after")
+    def validate_mask(self):
+        if self.mask_edit and len(self.references) != 2:
+            raise ValueError("Mask editing requires the base and its mask")
+        return self
 
     @field_validator("accept_google_charge")
     @classmethod
@@ -165,6 +188,14 @@ class NanoProvider:
                 raise SubmissionRejected("Monthly Gemini attempt limit")
             files.write(name, json.dumps([*entries, job_id]).encode())
 
+    @staticmethod
+    def input_types(refs, p):
+        return dict.fromkeys(refs, MIMES)
+
+    @staticmethod
+    def encode_input(raw, mime, p):
+        return "image", "image/png", clean_image(raw, mime)
+
     async def submit(self, request, job_id):
         if request.operation != self.operation or not isinstance(request.payload, self.recipe):
             raise SubmissionRejected("Invalid Gemini recipe")
@@ -176,25 +207,42 @@ class NanoProvider:
             if refs:
                 total = 0
                 async with self.managed_inputs.stage(
-                    job_id, refs, dict.fromkeys(refs, MIMES)
+                    job_id, refs, self.input_types(refs, p)
                 ) as readers:
                     for name, reader in readers.items():
                         meta = reader.metadata
-                        if meta["size_bytes"] > 8 * 1024**2:
+                        limit = 64 if meta["mime_type"] == "video/mp4" else 8
+                        if meta["size_bytes"] > limit * 1024**2:
                             raise ValueError("Oversize input")
                         raw = b"".join([chunk async for chunk in reader.chunks()])
-                        png = await asyncio.to_thread(clean_image, raw, meta["mime_type"])
+                        kind, mime, png = await asyncio.to_thread(
+                            self.encode_input, raw, meta["mime_type"], p
+                        )
                         total += len(png)
                         if total > 12 * 1024**2:
                             raise ValueError("Oversize request")
                         metadata[name] = dict(meta)
                         parts.append(
                             {
-                                "type": "image",
-                                "mime_type": "image/png",
+                                "type": kind,
+                                "mime_type": mime,
                                 "data": base64.b64encode(png).decode(),
                             }
                         )
+            if getattr(p, "mask_edit", False):
+                with (
+                    Image.open(io.BytesIO(base64.b64decode(parts[1]["data"]))) as base,
+                    Image.open(io.BytesIO(base64.b64decode(parts[2]["data"]))) as mask,
+                ):
+                    if base.size != mask.size or mask.convert("L").getextrema() != (
+                        0,
+                        255,
+                    ):
+                        raise ValueError(
+                            "Mask must match the base and include selected and unselected areas"
+                        )
+                for block, role in zip(parts[1:], ("base_image", "mask"), strict=True):
+                    block["annotations"] = [{"type": "image_metadata", "reference_type": role}]
             self.reserve(job_id)
         except Exception:
             raise SubmissionRejected("Check Gemini references and submission status") from None

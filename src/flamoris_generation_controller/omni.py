@@ -10,10 +10,11 @@ from typing import Annotated, Literal
 
 import av
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .nano import NanoProvider
 from .providers.base import JobSnapshot, OutputRole, ProviderOutput
+from .video_input import validate_video_input
 
 MODEL = "gemini-omni-1.2-flash"
 RATES = {"360p": 23000, "720p": 70000, "1080p": 104000}
@@ -33,19 +34,46 @@ class OmniParameters(BaseModel):
     aspect_ratio: Literal["16:9", "9:16"] = "16:9"
     resolution: Literal["360p", "720p", "1080p"] = "720p"
     duration: int = Field(ge=3, le=15)
-    mode: Literal["text", "start", "frames", "references"]
+    mode: Literal[
+        "text",
+        "start",
+        "frames",
+        "references",
+        "storyboard",
+        "motion",
+        "edit",
+        "extend",
+    ]
     references: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
         default_factory=list, max_length=4
     )
     accept_google_charge: bool
 
+    silent: bool = False
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if not self.silent:
+            result.pop("silent", None)
+        return result
+
     @model_validator(mode="after")
     def validate_mode(self):
-        counts = {"text": (0,), "start": (1,), "frames": (2,), "references": (1, 2, 3, 4)}
+        counts = {
+            "text": (0,),
+            "start": (1,),
+            "frames": (2,),
+            "references": (1, 2, 3, 4),
+            "storyboard": (2, 3, 4),
+            "motion": (1, 2, 3, 4),
+            "edit": (1,),
+            "extend": (1,),
+        }
         if (
             not self.accept_google_charge
             or len(self.references) not in counts[self.mode]
-            or (self.mode == "frames" and self.duration > 10)
+            or (self.mode in ("frames", "storyboard", "extend") and self.duration > 10)
         ):
             raise ValueError("Check Gemini video mode, duration, references and payment consent")
         return self
@@ -71,6 +99,25 @@ def descriptor():
     }
 
 
+def remux(data, silent):
+    # Copy only declared streams, omitting container metadata and optional sound.
+    buf = io.BytesIO()
+    with (
+        av.open(io.BytesIO(data), mode="r", format="mov") as source,
+        av.open(buf, mode="w", format="mp4") as target,
+    ):
+        streams = {}
+        for stream in source.streams:
+            if stream.type == "video" or (not silent and stream.type == "audio"):
+                streams[stream.index] = target.add_stream_from_template(stream)
+                streams[stream.index].metadata.clear()
+        for packet in source.demux():
+            if packet.dts is not None and packet.stream.index in streams:
+                packet.stream = streams[packet.stream.index]
+                target.mux(packet)
+    return buf.getvalue()
+
+
 def validate_mp4(data, p):
     if not 12 <= len(data) <= MP4_LIMIT or data[4:8] != b"ftyp":
         raise ValueError("Expected a bounded MP4")
@@ -84,13 +131,17 @@ def validate_mp4(data, p):
         if len(video) != 1 or len(audio) > 1 or len(container.streams) != 1 + len(audio):
             raise ValueError("Unexpected video streams")
         stream = video[0]
+        duration = float((stream.duration or 0) * stream.time_base)
+        expected = p.duration
+        if p.mode == "extend" and p.duration <= duration <= p.duration + 10.25:
+            expected = duration
         if (
             stream.codec_context.name != "h264"
             or (stream.width, stream.height) != size
             or not stream.average_rate
             or not 1 <= stream.average_rate <= 60
             or not stream.duration
-            or abs(stream.duration * stream.time_base - p.duration) > 0.25
+            or abs(stream.duration * stream.time_base - expected) > 0.25
         ):
             raise ValueError("Unexpected video geometry or duration")
         if audio:
@@ -106,15 +157,15 @@ def validate_mp4(data, p):
             for frame in packet.decode():
                 if packet.stream.index == stream.index:
                     frames += 1
-                    if frames > 920 or (frame.width, frame.height) != size:
+                    if frames > 1220 or (frame.width, frame.height) != size:
                         raise ValueError("Unexpected frame data")
                 else:
                     samples += frame.samples
-                    if samples > 16 * 48000:
+                    if samples > 21 * 48000:
                         raise ValueError("Audio exceeds clip bounds")
-        if abs(frames / stream.average_rate - p.duration) > 0.25:
+        if abs(frames / stream.average_rate - expected) > 0.25:
             raise ValueError("Incomplete clip")
-        if audio and abs(samples / codec.sample_rate - p.duration) > 0.5:
+        if audio and abs(samples / codec.sample_rate - expected) > 0.5:
             raise ValueError("Audio duration mismatch")
     return data
 
@@ -149,14 +200,37 @@ class OmniProvider(NanoProvider):
         return settings.omni_monthly_calls
 
     @staticmethod
+    def input_types(refs, p):
+        types = NanoProvider.input_types(refs, p)
+        if p.mode in ("motion", "edit", "extend"):
+            types[f"reference_{len(refs) - 1}"] = {"video/mp4"}
+        return types
+
+    @staticmethod
+    def encode_input(raw, mime, p):
+        if mime != "video/mp4":
+            return NanoProvider.encode_input(raw, mime, p)
+        clip = validate_video_input(raw)
+        if p.mode == "motion" and clip["frames"] > 3 * clip["fps"]:
+            raise ValueError("Motion guide exceeds three seconds")
+        return "video", mime, remux(raw, p.mode == "motion" or p.silent)
+
+    @staticmethod
     def body(parts, p):
         directions = {
             "text": "",
+            "motion": "Use the video to guide motion and camera for a new shot. ",
+            "storyboard": "Animate through the supplied keyframes in order. ",
+            "edit": "Edit the attached video. ",
+            "extend": "Extend this video seamlessly at the end. ",
             "start": "Use the supplied image as the first frame. ",
             "frames": "Interpolate from the first image to the second as the last frame. ",
             "references": "Use these images as visual references, not fixed keyframes. ",
         }
-        prompt = {"type": "text", "text": directions[p.mode] + p.prompt}
+        prompt = {
+            "type": "text",
+            "text": directions[p.mode] + ("Generate silent video. " if p.silent else "") + p.prompt,
+        }
         return {
             "model": MODEL,
             "store": False,
@@ -197,7 +271,10 @@ class OmniProvider(NanoProvider):
 
     async def _download(self, client, file_id):
         url = FILE_API + file_id
-        headers = {"x-goog-api-key": self.key.get_secret_value(), "Accept-Encoding": "identity"}
+        headers = {
+            "x-goog-api-key": self.key.get_secret_value(),
+            "Accept-Encoding": "identity",
+        }
         for attempt in range(POLL_ATTEMPTS):
             if attempt:
                 await asyncio.sleep(POLL_DELAY)
@@ -245,7 +322,14 @@ class OmniProvider(NanoProvider):
         video = await asyncio.to_thread(self._video_result, raw)
         if isinstance(video, str):
             video = await self._download(client, video)
-        return await asyncio.to_thread(validate_mp4, video, p)
+        await asyncio.to_thread(validate_mp4, video, p)
+        if p.silent:
+            video = await asyncio.to_thread(remux, video, True)
+            await asyncio.to_thread(validate_mp4, video, p)
+            with av.open(io.BytesIO(video), format="mov") as container:
+                if container.streams.audio:
+                    raise ValueError("Unexpected sound")
+        return video
 
     @staticmethod
     def completed():
