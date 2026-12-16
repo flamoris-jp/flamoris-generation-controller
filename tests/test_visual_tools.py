@@ -77,3 +77,85 @@ def test_reference_and_silent_remux():
     with pytest.raises(ValueError):
         OmniProvider.encode_input(movie(96), "video/mp4", p)
     validate_mp4(movie(144), options("extend", 1))
+
+
+def test_split_png_layers():
+    import base64
+    import json
+
+    from flamoris_generation_controller.nano import NanoProvider, decode_response
+
+    params = NanoParameters(
+        prompt="Split", references=["a" * 32], layers=True, accept_google_charge=True
+    )
+    expected = NanoProvider.body([{"type": "text"}, {"type": "image"}], params)
+    assert expected["input"][0]["type"] == "image"
+    assert "background" not in expected["response_format"]
+
+    def part(width):
+        buf = io.BytesIO()
+        Image.new("RGBA", (width, 16)).save(buf, format="PNG")
+        return dict(
+            type="image", mime_type="image/png", data=base64.b64encode(buf.getvalue()).decode()
+        )
+
+    def response(sizes):
+        return json.dumps(
+            dict(
+                status="completed",
+                steps=[dict(type="model_output", content=[part(width)]) for width in sizes],
+            )
+        )
+
+    assert len(decode_response(response([16] * 3), False, True)) == 3
+    for sizes in ([16], [16, 16, 15], [16] * 7):
+        with pytest.raises(ValueError):
+            decode_response(response(sizes), False, True)
+
+
+def test_layer_transport_and_recovery(tmp_path):
+    import asyncio
+    import base64
+    from types import SimpleNamespace
+
+    import httpx
+    from pydantic import SecretStr
+
+    from flamoris_generation_controller.nano import NanoProvider
+
+    def respond(request):
+        outputs = []
+        for color in ("black", "red", "blue"):
+            buf = io.BytesIO()
+            Image.new("RGBA", (32, 16), color).save(buf, format="PNG")
+            outputs.append(
+                {
+                    "type": "image",
+                    "mime_type": "image/png",
+                    "data": base64.b64encode(buf.getvalue()).decode(),
+                }
+            )
+        return httpx.Response(
+            200,
+            json={"status": "completed", "steps": [{"type": "model_output", "content": outputs}]},
+        )
+
+    async def run():
+        settings = SimpleNamespace(
+            output_dir=tmp_path,
+            nano_monthly_calls=1,
+            nano_key_file=None,
+            nano_api_key=SecretStr("synthetic"),
+        )
+        instance = NanoProvider(settings, transport=httpx.MockTransport(respond))
+        p = NanoParameters(
+            prompt="split", layers=True, references=["a" * 32], accept_google_charge=True
+        )
+        result = await instance.generate("b" * 32, [{"type": "text"}, {"type": "image"}], p)
+        assert len(result.outputs) == 3
+        assert (await instance.inspect("b" * 32)).outputs == result.outputs
+        data = await instance.materialize("b" * 32, "2")
+        with Image.open(io.BytesIO(data)) as img:
+            assert img.getpixel((0, 0)) == (0, 0, 255, 255)
+
+    asyncio.run(run())
