@@ -329,7 +329,7 @@ class NanoProvider:
                 client.stream("POST", ENDPOINT, json=body, headers=headers) as result,
             ):
                 if result.status_code in {400, 401, 403, 404, 413, 422, 429}:
-                    return JobSnapshot("failed", {"code": f"gemini_{result.status_code}"})
+                    return JobSnapshot("failed", await _rejection(result))
                 encoding = result.headers.get("content-encoding", "identity")
                 if result.status_code != 200 or encoding != "identity":
                     return JobSnapshot("unknown")
@@ -406,3 +406,26 @@ class NanoProvider:
 
     async def close(self):
         await asyncio.gather(*self.tasks.values(), return_exceptions=True)
+
+
+async def _rejection(response: httpx.Response) -> dict[str, str]:
+    """Expose only known status names. Never relay vendor text or request data."""
+    error = {"code": f"gemini_{response.status_code}"}
+    if response.headers.get("content-encoding", "identity") != "identity":
+        return error
+    raw = bytearray()
+    try:
+        async with asyncio.timeout(3):
+            async for block in response.aiter_bytes():
+                if len(raw) + len(block) > 16384:
+                    return error
+                raw.extend(block)
+        reason = json.loads(raw)["error"]["status"]
+        if reason in (
+            "INVALID_ARGUMENT", "PERMISSION_DENIED", "NOT_FOUND", "UNAUTHENTICATED",
+            "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "OUT_OF_RANGE",
+        ):
+            error["reason"] = reason.lower()
+    except (KeyError, ValueError, TypeError, RecursionError, TimeoutError, httpx.HTTPError):
+        pass
+    return error

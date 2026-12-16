@@ -1,3 +1,3 @@
-# flamoris-generation-controller 2.2.0
+# Generation Controller 2.2.1
 
-Support Google mask editing and registered PNG layers, storyboard, motion guidance, video editing, extension and silent export. Use the paired Generation MCP 2.2.0.
+Use Google-hosted URI delivery with interaction storage enabled only for Omni. Image storage settings are unchanged. Return bounded diagnostic categories without vendor messages or request contents. No automatic retries.
