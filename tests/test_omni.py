@@ -224,3 +224,103 @@ async def test_bad_request_is_sanitized(tmp_path):
 
     status, path = await submit_uri(tmp_path, respond)
     assert status == "failed" and not path.exists()
+
+
+def configured(tmp_path):
+    key = tmp_path / "key"
+    key.write_text("fixture-credential-only")
+    return Settings(
+        output_dir=tmp_path / "out",
+        workflow_dir=tmp_path / "recipes",
+        nano_key_file=key,
+        omni_monthly_calls=1,
+    )
+
+
+def text_params():
+    return dict(
+        prompt="Ocean", mode="text", duration=3, resolution="360p", accept_google_charge=True
+    )
+
+
+async def test_resume_on_restart_never_resubmits(tmp_path, monkeypatch):
+    monkeypatch.setattr(omni, "POLL_DELAY", 0)
+    cfg = configured(tmp_path)
+    calls = []
+    data = clip()
+
+    def respond(request):
+        calls.append(request.method)
+        if request.method == "POST":
+            assert json.loads(request.content)["background"] is True
+            return httpx.Response(200, json={"id": "abc-123", "status": "in_progress"})
+        if len(calls) == 2:
+            raise httpx.ReadTimeout("private")
+        if str(request.url) == ENDPOINT + "/abc-123":
+            return httpx.Response(
+                200,
+                json={
+                    "id": "abc-123",
+                    "status": "completed",
+                    "output_video": {"uri": "files/fixture-01"},
+                },
+            )
+        if str(request.url) == FILE:
+            return httpx.Response(200, json={"state": "ACTIVE"})
+        assert str(request.url) == DOWNLOAD
+        return httpx.Response(200, content=data)
+
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        job = await c.jobs.submit(c.workflows.build(MODEL, text_params())["workflow_id"])
+        jid = job["job_id"]
+        await c.providers.get("gemini-omni").close()
+        state = await c.jobs.status(jid)
+        assert state["error"]["code"] == "omni_generation_timeout"
+        assert "abc-123" not in str(state)
+        assert (await c.jobs.cancel(jid))["status"] == "unknown"
+    finally:
+        await c.close()
+
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        assert (await c.jobs.status(jid))["status"] == "running"
+        await c.providers.get("gemini-omni").close()
+        assert (await c.jobs.result(jid))["status"] == "completed"
+        assert (cfg.output_dir / jid / "000.mp4").read_bytes() == data
+        assert c.jobs._active_job_id is None
+        assert calls == ["POST", "GET", "GET", "GET", "GET"]
+    finally:
+        await c.close()
+
+
+async def test_legacy_wait_requires_explicit_local_cancel(tmp_path):
+    cfg = configured(tmp_path)
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout("no acknowledgement")
+
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        job = await c.jobs.submit(c.workflows.build(MODEL, text_params())["workflow_id"])
+        jid = job["job_id"]
+        await c.providers.get("gemini-omni").close()
+        assert (await c.jobs.cancel(jid))["status"] == "unknown"
+        assert c.jobs._active_job_id == jid
+    finally:
+        await c.close()
+    # Simulate a pre-receipt version using the same reservation journal.
+    (cfg.output_dir / "omni-receipts").rename(cfg.output_dir / "fixture-receipts")
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        assert (await c.jobs.status(jid))["status"] == "unknown"
+        assert c.jobs._active_job_id == jid
+        result = await c.jobs.cancel(jid)
+        assert result["status"] == "cancelled"
+        assert result["error"]["code"] == "omni_local_wait_closed"
+        assert c.jobs._active_job_id is None
+        assert calls == ["POST"]
+    finally:
+        await c.close()

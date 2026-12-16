@@ -12,7 +12,9 @@ import av
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from .nano import NanoProvider
+from .asset_files import AssetFiles
+from .durable import Records
+from .nano import ENDPOINT, NanoProvider, _rejection
 from .providers.base import JobSnapshot, OutputRole, ProviderOutput
 from .video_input import validate_video_input
 
@@ -170,9 +172,9 @@ def validate_mp4(data, p):
     return data
 
 
-async def _read_file_response(response, limit):
+async def _read_file_response(response, limit, *, accepted=(200,)):
     if (
-        response.status_code != 200
+        response.status_code not in accepted
         or response.headers.get("content-encoding", "identity") != "identity"
         or int(response.headers.get("content-length", "0")) > limit
     ):
@@ -194,6 +196,154 @@ class OmniProvider(NanoProvider):
     filename = "000.mp4"
     timeout = 600
     response_limit = 88 * 1024**2
+
+    def __init__(self, settings, transport=None):
+        super().__init__(settings, transport)
+        self.receipts = Records(self.root, "omni-receipts", limit=4096)
+        self.restored = {}
+        self.stages = {}
+        self.recovery = {}
+
+    def restore_omni(self, recipe, job_id, execution_id):
+        if job_id != execution_id or not isinstance(recipe, self.recipe):
+            raise ValueError("Invalid Omni recovery identity")
+        self.restored[job_id] = recipe.parameters
+
+    async def inspect(self, execution_id):
+        state = await super().inspect(execution_id)
+        if state.status == "running":
+            return JobSnapshot(
+                "running", metadata={"stage": self.stages.get(execution_id, "submit")}
+            )
+        if state.status == "unknown" and execution_id in self.recovery:
+            params, due = self.recovery[execution_id]
+            if asyncio.get_running_loop().time() < due:
+                return state
+            self.restored[execution_id] = params
+            del self.recovery[execution_id]
+        if state.status != "unknown" or execution_id not in self.restored:
+            return state
+        # Only the active journal can authorize a restart. Never repeat the paid POST.
+        saved = self.receipts.read(execution_id + ".json")
+        if saved and saved.get("local_wait_closed"):
+            return JobSnapshot("cancelled", {"code": "omni_local_wait_closed"})
+        if not saved or not saved.get("id"):
+            return state
+        params = self.restored.pop(execution_id)
+        self.tasks[execution_id] = asyncio.create_task(
+            self._run(execution_id, params, None, saved["id"])
+        )
+        return JobSnapshot("running", metadata={"stage": "resume"})
+
+    async def cancel(self, execution_id):
+        # A legacy reservation survives a restart, but its synchronous worker cannot.
+        # Only an explicit cancel can close this local wait. Never assert remote cancellation.
+        state = await super().inspect(execution_id)
+        if state.status != "unknown":
+            return state
+        saved = self.receipts.read(execution_id + ".json")
+        if (saved is None and execution_id in self.restored) or (saved and saved.get("completed")):
+            if saved is None:
+                saved = {}
+            self.receipts.write(execution_id + ".json", {**saved, "local_wait_closed": True})
+            self.restored.pop(execution_id, None)
+            self.recovery.pop(execution_id, None)
+            return JobSnapshot("cancelled", {"code": "omni_local_wait_closed"})
+        if saved and saved.get("local_wait_closed"):
+            return JobSnapshot("cancelled", {"code": "omni_local_wait_closed"})
+        return state
+
+    async def generate(self, job_id, parts, p):
+        return await self._run(job_id, p, self.body(parts, p), None)
+
+    async def _run(self, job_id, p, body, interaction):
+        headers = {
+            "x-goog-api-key": self.key.get_secret_value(),
+            "Api-Revision": "2026-05-20",
+            "Accept-Encoding": "identity",
+        }
+        name = job_id + ".json"
+        self.stages[job_id] = "submit" if body is not None else "resume"
+        try:
+            async with (
+                asyncio.timeout(1800),
+                httpx.AsyncClient(
+                    transport=self.transport,
+                    trust_env=False,
+                    timeout=self.timeout,
+                    follow_redirects=False,
+                ) as client,
+            ):
+                if body is not None:
+                    self.receipts.write(name, {"submitted": True})
+                    async with client.stream(
+                        "POST", ENDPOINT, json=body, headers=headers
+                    ) as response:
+                        if response.status_code in {400, 401, 403, 404, 413, 422, 429}:
+                            return JobSnapshot("failed", await _rejection(response))
+                        raw = await _read_file_response(
+                            response, self.response_limit, accepted=(200, 202)
+                        )
+                    doc = json.loads(raw)
+                    interaction = doc.get("id")
+                    if interaction is not None:
+                        self._check_id(interaction)
+                        self.receipts.write(name, {"id": interaction})
+                else:
+                    self._check_id(interaction)
+                    doc = {"status": "in_progress"}
+
+                self.stages[job_id] = "generation"
+                while doc.get("status") in (
+                    "in_progress",
+                    "queued",
+                    "running",
+                    "pending",
+                ):
+                    self._check_id(interaction)
+                    await asyncio.sleep(POLL_DELAY)
+                    async with client.stream(
+                        "GET", ENDPOINT + "/" + interaction, headers=headers
+                    ) as response:
+                        raw = await _read_file_response(response, self.response_limit)
+                    doc = json.loads(raw)
+                    if doc.get("id", interaction) != interaction:
+                        raise ValueError("Interaction mismatch")
+                if doc.get("status") in ("failed", "cancelled", "canceled"):
+                    return JobSnapshot(
+                        "failed" if doc["status"] == "failed" else "cancelled",
+                        {"code": "omni_generation_" + doc["status"]},
+                    )
+                if doc.get("status") == "completed":
+                    self.receipts.write(name, {"id": interaction, "completed": True})
+                self.stages[job_id] = "response"
+                video = await asyncio.to_thread(self._video_result, raw)
+                if isinstance(video, str):
+                    self.stages[job_id] = "download"
+                    video = await self._download(client, video)
+                self.stages[job_id] = "validation"
+                video = await self._validated(video, p)
+                self.stages[job_id] = "save"
+                with AssetFiles(self.root, job_id) as files:
+                    files.write(self.filename, video, replace=False)
+                return self.completed()
+        except Exception as exc:
+            phase = self.stages[job_id]
+            if interaction and phase in ("generation", "download", "resume"):
+                self.recovery[job_id] = (p, asyncio.get_running_loop().time() + 30)
+            reason = (
+                "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "error"
+            )
+            return JobSnapshot("unknown", {"code": f"omni_{phase}_{reason}"})
+        finally:
+            self.stages.pop(job_id, None)
+
+    @staticmethod
+    def _check_id(value):
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[A-Za-z0-9_~=-][A-Za-z0-9_.~=-]{0,1023}", value
+        ):
+            raise ValueError("Invalid interaction identifier")
 
     @staticmethod
     def monthly_limit(settings):
@@ -235,6 +385,7 @@ class OmniProvider(NanoProvider):
             "model": MODEL,
             # Hosted URI delivery requires interaction storage.
             "store": True,
+            "background": True,
             "input": [*parts[1:], prompt],
             "response_format": {
                 "type": "video",
@@ -252,12 +403,14 @@ class OmniProvider(NanoProvider):
             raise ValueError("No completed video")
         videos = [
             item
-            for step in response["steps"]
+            for step in response.get("steps", [])
             if step["type"] == "model_output"
             for item in step["content"]
             if item["type"] == "video"
         ]
-        if len(videos) != 1 or videos[0]["mime_type"] != "video/mp4":
+        if not videos and isinstance(response.get("output_video"), dict):
+            videos = [response["output_video"]]
+        if len(videos) != 1 or videos[0].get("mime_type", "video/mp4") != "video/mp4":
             raise ValueError("Expected one MP4")
         video = videos[0]
         if bool(video.get("data")) == bool(video.get("uri")):
@@ -323,6 +476,10 @@ class OmniProvider(NanoProvider):
         video = await asyncio.to_thread(self._video_result, raw)
         if isinstance(video, str):
             video = await self._download(client, video)
+        return await self._validated(video, p)
+
+    @staticmethod
+    async def _validated(video, p):
         await asyncio.to_thread(validate_mp4, video, p)
         if p.silent:
             video = await asyncio.to_thread(remux, video, True)
