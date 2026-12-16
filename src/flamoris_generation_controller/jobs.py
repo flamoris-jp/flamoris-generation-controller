@@ -151,6 +151,8 @@ class JobStore:
                 provider.restore_video(recipe, job_id, job.provider_execution_id)
             if job.provider_execution_id and hasattr(provider, "restore_image_upscale"):
                 provider.restore_image_upscale(recipe, job_id, job.provider_execution_id)
+            if job.provider_execution_id and hasattr(provider, "restore_omni"):
+                provider.restore_omni(recipe, job_id, job.provider_execution_id)
             self._jobs[job_id] = job
             self._active_job_id = job_id
         except (KeyError, TypeError, ValueError) as exc:

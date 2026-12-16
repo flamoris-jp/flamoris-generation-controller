@@ -1,3 +1,3 @@
-# Generation Controller 2.2.1
+# Generation Controller 2.2.2
 
-Use Google-hosted URI delivery with interaction storage enabled only for Omni. Image storage settings are unchanged. Return bounded diagnostic categories without vendor messages or request contents. No automatic retries.
+Submit Gemini Omni as a stored background interaction. Checkpoint the opaque ID privately and resume retrieval on status after interruption or restart. No paid replay. Distinguish submit, generation, response, download, validation and save failures. Explicit cancellation can close a restored legacy local wait without claiming Google cancellation. Live and unacknowledged new submissions remain protected.

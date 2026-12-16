@@ -53,3 +53,9 @@ to 64 MiB is accepted. An inline response is also accepted. No video editing or
 extension is requested. The 10-second postprocessing input bound remains unchanged. A timeout or invalid
 response stays unknown. Never auto-resubmit. See the
 [Google Omni guide](https://ai.google.dev/gemini-api/docs/omni).
+
+## Video recovery
+
+Submit Gemini Omni as a stored background interaction. Checkpoint the opaque ID privately and resume retrieval on status after interruption or restart. No paid replay. Distinguish submit, generation, response, download, validation and save failures. Explicit cancellation can close a restored legacy local wait without claiming Google cancellation. Live and unacknowledged new submissions remain protected.
+
+Poll the original job. After a generation or download interruption, wait 30 seconds before checking again. If the initial connection fails before receipt of the Google ID, reconcile independently. Never assume an unknown request is free. For a restored pre-receipt wait, confirm completion externally before explicitly closing the local wait. This does not remove provider files or reverse charges.
