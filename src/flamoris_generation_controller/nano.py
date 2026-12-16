@@ -422,8 +422,13 @@ async def _rejection(response: httpx.Response) -> dict[str, str]:
                 raw.extend(block)
         reason = json.loads(raw)["error"]["status"]
         if reason in (
-            "INVALID_ARGUMENT", "PERMISSION_DENIED", "NOT_FOUND", "UNAUTHENTICATED",
-            "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "OUT_OF_RANGE",
+            "INVALID_ARGUMENT",
+            "PERMISSION_DENIED",
+            "NOT_FOUND",
+            "UNAUTHENTICATED",
+            "RESOURCE_EXHAUSTED",
+            "FAILED_PRECONDITION",
+            "OUT_OF_RANGE",
         ):
             error["reason"] = reason.lower()
     except (KeyError, ValueError, TypeError, RecursionError, TimeoutError, httpx.HTTPError):
