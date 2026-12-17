@@ -246,6 +246,22 @@ class OmniProvider(NanoProvider):
         saved = self.receipts.read(jid + ".json")
         return bool(saved and saved.get("completed") is True)
 
+    async def can_detach(self, jid):
+        task = self.tasks.get(jid)
+        if jid in self.recovery or (task is None and jid not in self.restored):
+            return False
+        if task is not None and not task.done():
+            return False
+        saved = self.receipts.read(jid + ".json")
+        if not saved or set(saved) != {"submitted"} or saved["submitted"] is not True:
+            return False
+        state = await super().inspect(jid)
+        return (
+            state.status == "unknown"
+            and not state.outputs
+            and not (self.root / jid / "000.mp4").exists()
+        )
+
     async def close_verified_wait(self, execution_id, outcome):
         state = await super().inspect(execution_id)
         name = execution_id + ".json"

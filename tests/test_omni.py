@@ -5,13 +5,13 @@ import json
 import av
 import httpx
 import pytest
+from flamoris_generation_controller.config import Settings
+from flamoris_generation_controller.providers.base import SubmissionRejected
 from PIL import Image
 
 from flamoris_generation_controller import omni
-from flamoris_generation_controller.config import Settings
 from flamoris_generation_controller.nano import ENDPOINT
 from flamoris_generation_controller.omni import MODEL, OmniParameters, OmniProvider
-from flamoris_generation_controller.providers.base import SubmissionRejected
 from flamoris_generation_controller.runtime import GenerationController
 
 
@@ -331,8 +331,9 @@ async def test_legacy_wait_requires_explicit_local_cancel(tmp_path):
 
 
 async def test_active_search_and_confirmed_closure_are_scoped(tmp_path):
-    from flamoris_generation_controller.contracts import CallerContext
     from flamoris_generation_controller.provenance import ExternalProvenance
+
+    from flamoris_generation_controller.contracts import CallerContext
 
     calls = []
 
@@ -373,8 +374,9 @@ async def test_active_search_and_confirmed_closure_are_scoped(tmp_path):
 async def test_monitor_releases_on_completion_without_status_poll(tmp_path):
     import asyncio
 
-    from flamoris_generation_controller.contracts import CallerContext
     from flamoris_generation_controller.provenance import ExternalProvenance
+
+    from flamoris_generation_controller.contracts import CallerContext
 
     data = clip()
 
@@ -404,5 +406,57 @@ async def test_monitor_releases_on_completion_without_status_poll(tmp_path):
         result = await c.invoke("jobs.status", {"job_id": "recent:completed"}, context=owner)
         assert result["jobs"][0]["job_id"] == jid
         assert "Ocean" not in str(result)
+    finally:
+        await c.close()
+
+
+async def test_internal_wait_detach_is_scoped_and_never_replays(tmp_path):
+    from flamoris_generation_controller.provenance import ExternalProvenance
+
+    from flamoris_generation_controller.contracts import CallerContext
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout("no response")
+
+    c = GenerationController(configured(tmp_path), transport=httpx.MockTransport(respond))
+    owner = CallerContext.external(ExternalProvenance(issuer="fixture", subject="owner"))
+    other = CallerContext.external(ExternalProvenance(issuer="fixture", subject="other"))
+    try:
+        wid = c.workflows.build(MODEL, text_params())["workflow_id"]
+        jid = (await c.invoke("jobs.submit", {"workflow_id": wid}, context=owner))["job_id"]
+        await c.providers.get("gemini-omni").close()
+        await c.jobs.status(jid)
+        internal = CallerContext.internal()
+        query = {"actor": owner.provenance.model_dump()}
+        args = {**query, "job_id": jid, "confirm": "local-only"}
+        assert (await c.invoke("jobs.external.wait", query, context=internal))["wait"] == jid
+        with pytest.raises(ValueError):
+            await c.invoke(
+                "jobs.external.detach",
+                {**args, "actor": other.provenance.model_dump()},
+                context=internal,
+            )
+        with pytest.raises(ValueError):
+            await c.invoke("jobs.external.detach", {**args, "job_id": "0" * 32}, context=internal)
+        provider = c.providers.get("gemini-omni")
+        provider.receipts.write(jid + ".json", {"id": "recoverable"})
+        assert await c.invoke("jobs.external.wait", query, context=internal) == {"wait": None}
+        provider.receipts.write(jid + ".json", {"submitted": True})
+        assert c.jobs.activity()["busy"]
+        assert await c.invoke("jobs.external.detach", args, context=internal) == {"detached": jid}
+        assert not c.jobs.activity()["busy"]
+        assert (await c.jobs.status(jid))["status"] == "unknown"
+        with pytest.raises(ValueError):
+            await c.invoke("jobs.external.detach", args, context=internal)
+    finally:
+        await c.close()
+    c = GenerationController(configured(tmp_path), transport=httpx.MockTransport(respond))
+    try:
+        assert not c.jobs.activity()["busy"]
+        assert (await c.jobs.status(jid))["error"]["code"] == "omni_local_wait_detached"
+        assert calls == ["POST"]
     finally:
         await c.close()

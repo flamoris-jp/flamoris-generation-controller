@@ -124,7 +124,21 @@ OPERATIONS: dict[str, type[Request]] = {
 }
 
 
-INTERNAL_OPERATIONS = {**OPERATIONS, "jobs.external.list": ExternalJobs}
+class WaitOwner(Request):
+    actor: ExternalProvenance
+
+
+class DetachWait(WaitOwner):
+    job_id: UUID
+    confirm: Literal["local-only"]
+
+
+INTERNAL_OPERATIONS = {
+    **OPERATIONS,
+    "jobs.external.list": ExternalJobs,
+    "jobs.external.wait": WaitOwner,
+    "jobs.external.detach": DetachWait,
+}
 
 
 @dataclass(frozen=True)

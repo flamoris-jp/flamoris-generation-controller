@@ -404,6 +404,8 @@ class GenerationController:
                 "comfy.get": self.workflows.definitions.inspect,
                 "jobs.status": self.jobs.status,
                 "jobs.external.list": self.jobs.list_external,
+                "jobs.external.wait": self.jobs.external_wait,
+                "jobs.external.detach": self.jobs.external_wait,
                 "jobs.result": self.jobs.result,
                 "jobs.cancel": self.jobs.cancel,
                 "assets.list": self.jobs.list_assets,
