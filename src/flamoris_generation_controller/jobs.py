@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -60,6 +61,7 @@ class Job:
     recipe: AnyRecipe
     provider_id: str
     provider_execution_id: str
+    detached: bool = False
     managed_inputs: dict[str, dict] = field(default_factory=dict)
     snapshot: JobSnapshot = field(default_factory=lambda: JobSnapshot(status="queued"))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -365,6 +367,8 @@ class JobStore:
         }
 
     async def _refresh(self, job_id: str, job: Job) -> None:
+        if job.detached:
+            return
         if job.snapshot.status not in TERMINAL and job.provider_execution_id:
             provider = self.providers.get(job.provider_id)
             job.snapshot = await provider.inspect(job.provider_execution_id)
@@ -482,6 +486,9 @@ class JobStore:
             return dict(self._retired_active)
         job = self._jobs.get(job_id)
         if job is None:
+            receipt = self._authority.read("detached-" + job_id + ".json")
+            if receipt and receipt.get("job_id") == job_id and receipt.get("status") == "unknown":
+                return receipt
             return await self._archived_status(job_id)
         async with job.lock:
             await self._refresh(job_id, job)
@@ -857,7 +864,11 @@ class JobStore:
     async def cancel(self, job_id: str) -> dict:
         job = self._get(job_id)
         async with job.lock:
-            if job.snapshot.status not in TERMINAL and job.provider_execution_id:
+            if (
+                not job.detached
+                and job.snapshot.status not in TERMINAL
+                and job.provider_execution_id
+            ):
                 provider = self.providers.get(job.provider_id)
                 job.snapshot = await provider.cancel(job.provider_execution_id)
             await self._release_if_terminal(job_id, job)
@@ -968,6 +979,53 @@ class JobStore:
                 if len(items) >= 20 or scanned >= 32:
                     break
         return {"jobs": items, "limit": 20}
+
+    async def external_wait(self, actor, job_id=None, confirm=None):
+        identity = ExternalProvenance.model_validate(actor)
+        jid = self._active_job_id
+        job = self._jobs.get(jid)
+        if (
+            not job
+            or job.external_provenance != identity
+            or job.provider_id != "gemini-omni"
+            or job.provider_execution_id != jid
+        ):
+            if job_id is None:
+                return {"wait": None}
+            raise ValueError("No matching wait")
+        async with job.lock:
+            provider = self.providers.get(job.provider_id)
+            eligible = (
+                self._active_job_id == jid
+                and job.snapshot.status == "unknown"
+                and not job.snapshot.outputs
+                and await provider.can_detach(jid)
+            )
+            if job_id is None:
+                return {"wait": jid if eligible else None}
+            if not eligible or job_id != jid or confirm != "local-only":
+                raise ValueError("No matching wait")
+            async with self._submit_lock:
+                if self._active_job_id != jid or not await provider.can_detach(jid):
+                    raise ValueError("Wait changed")
+                # Write the audit first. A failed second write leaves the active
+                # journal authoritative and requires a fresh manual check.
+                record = {
+                    "job_id": jid,
+                    "provider": "gemini-omni",
+                    "operation": job.operation,
+                    "status": "unknown",
+                    "error": {"code": "omni_local_wait_detached"},
+                    "outputs": [],
+                    "detached_at": datetime.now(UTC).isoformat(),
+                    **provenance_metadata(identity),
+                }
+                self._authority.write("detached-" + jid + ".json", record)
+                self._authority.write("active.json", {"active": None})
+                self._active_job_id = None
+                job.snapshot = JobSnapshot("unknown", record["error"])
+                job.detached = True
+                return {"detached": jid}
 
     async def reconcile_omni(self, identifier, actor):
         """Explicit external terminal attestation for an unacknowledged, stopped worker."""
