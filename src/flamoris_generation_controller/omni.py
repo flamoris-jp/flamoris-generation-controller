@@ -203,6 +203,7 @@ class OmniProvider(NanoProvider):
         self.restored = {}
         self.stages = {}
         self.recovery = {}
+        self.delivery_failures = {}
 
     def restore_omni(self, recipe, job_id, execution_id):
         if job_id != execution_id or not isinstance(recipe, self.recipe):
@@ -227,6 +228,8 @@ class OmniProvider(NanoProvider):
         saved = self.receipts.read(execution_id + ".json")
         if saved and saved.get("local_wait_closed"):
             return JobSnapshot("cancelled", {"code": "omni_local_wait_closed"})
+        if saved and saved.get("submitted") and not saved.get("id"):
+            return JobSnapshot("unknown", {"code": "omni_unacknowledged"})
         if not saved or not saved.get("id"):
             return state
         params = self.restored.pop(execution_id)
@@ -234,6 +237,33 @@ class OmniProvider(NanoProvider):
             self._run(execution_id, params, None, saved["id"])
         )
         return JobSnapshot("running", metadata={"stage": "resume"})
+
+    def delivery_stopped(self, jid):
+        # Only a positive terminal response can end a local delivery failure.
+        task = self.tasks.get(jid)
+        if not task or not task.done() or jid in self.recovery:
+            return False
+        saved = self.receipts.read(jid + ".json")
+        return bool(saved and saved.get("completed") is True)
+
+    async def close_verified_wait(self, execution_id, outcome):
+        state = await super().inspect(execution_id)
+        name = execution_id + ".json"
+        saved = self.receipts.read(name)
+        if (
+            state.status != "unknown"
+            or not saved
+            or saved.get("submitted") is not True
+            or saved.get("id")
+            or saved.get("local_wait_closed")
+            or execution_id in self.recovery
+        ):
+            raise ValueError("Cannot close an active or recoverable interaction")
+        self.receipts.write(
+            name, {**saved, "local_wait_closed": True, "confirmed_outcome": outcome}
+        )
+        self.restored.pop(execution_id, None)
+        return JobSnapshot("cancelled", {"code": "omni_local_wait_closed"})
 
     async def cancel(self, execution_id):
         # A legacy reservation survives a restart, but its synchronous worker cannot.
@@ -281,9 +311,14 @@ class OmniProvider(NanoProvider):
                     ) as response:
                         if response.status_code in {400, 401, 403, 404, 413, 422, 429}:
                             return JobSnapshot("failed", await _rejection(response))
+                        if response.status_code not in (200, 202):
+                            return JobSnapshot(
+                                "unknown", {"code": f"omni_submit_http_{response.status_code}"}
+                            )
                         raw = await _read_file_response(
                             response, self.response_limit, accepted=(200, 202)
                         )
+                    self.stages[job_id] = "acknowledgement"
                     doc = json.loads(raw)
                     interaction = doc.get("id")
                     if interaction is not None:
@@ -329,7 +364,15 @@ class OmniProvider(NanoProvider):
                 return self.completed()
         except Exception as exc:
             phase = self.stages[job_id]
-            if interaction and phase in ("generation", "download", "resume"):
+            completed = phase in ("response", "validation", "download", "save")
+            if completed:
+                self.delivery_failures[job_id] = self.delivery_failures.get(job_id, 0) + 1
+            if interaction and (
+                phase in ("generation", "resume")
+                or (
+                    phase in ("response", "download", "save") and self.delivery_failures[job_id] < 3
+                )
+            ):
                 self.recovery[job_id] = (p, asyncio.get_running_loop().time() + 30)
             reason = (
                 "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "error"

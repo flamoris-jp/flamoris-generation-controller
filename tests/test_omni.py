@@ -328,3 +328,81 @@ async def test_legacy_wait_requires_explicit_local_cancel(tmp_path):
         assert calls == ["POST"]
     finally:
         await c.close()
+
+
+async def test_active_search_and_confirmed_closure_are_scoped(tmp_path):
+    from flamoris_generation_controller.contracts import CallerContext
+    from flamoris_generation_controller.provenance import ExternalProvenance
+
+    calls = []
+
+    def respond(request):
+        calls.append(request.method)
+        raise httpx.ReadTimeout("no response")
+
+    c = GenerationController(configured(tmp_path), transport=httpx.MockTransport(respond))
+    owner = CallerContext.external(ExternalProvenance(issuer="fixture", subject="owner"))
+    other = CallerContext.external(ExternalProvenance(issuer="fixture", subject="other"))
+    try:
+        wid = c.workflows.build(MODEL, text_params())["workflow_id"]
+        jid = (await c.invoke("jobs.submit", {"workflow_id": wid}, context=owner))["job_id"]
+        await c.providers.get("gemini-omni").close()
+        q = {"job_id": "recent:unknown:gemini-omni"}
+        result = await c.invoke("jobs.status", q, context=owner)
+        assert result["jobs"][0]["job_id"] == jid and "Ocean" not in str(result)
+        assert not (await c.invoke("jobs.status", q, context=other))["jobs"]
+        assert not (await c.invoke("jobs.status", {"job_id": "recent:all:gemini"}, context=owner))[
+            "jobs"
+        ]
+        with pytest.raises(ValueError):
+            await c.invoke("jobs.status", q, context=CallerContext.external())
+        assert (await c.invoke("jobs.cancel", {"job_id": jid}, context=owner))[
+            "status"
+        ] == "unknown"
+        confirm = {"job_id": "confirmed-completed:" + jid}
+        with pytest.raises(ValueError):
+            await c.invoke("jobs.cancel", confirm, context=other)
+        assert c.jobs.activity()["busy"]
+        result = await c.invoke("jobs.cancel", confirm, context=owner)
+        assert result["status"] == "cancelled" and not c.jobs.activity()["busy"]
+        assert calls == ["POST"]
+    finally:
+        await c.close()
+
+
+async def test_monitor_releases_on_completion_without_status_poll(tmp_path):
+    import asyncio
+
+    from flamoris_generation_controller.contracts import CallerContext
+    from flamoris_generation_controller.provenance import ExternalProvenance
+
+    data = clip()
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={
+                "status": "completed",
+                "output_video": {"mime_type": "video/mp4", "data": base64.b64encode(data).decode()},
+            },
+        )
+
+    cfg = configured(tmp_path)
+    owner = CallerContext.external(ExternalProvenance(issuer="fixture", subject="owner"))
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        wid = c.workflows.build(MODEL, text_params())["workflow_id"]
+        jid = (await c.invoke("jobs.submit", {"workflow_id": wid}, context=owner))["job_id"]
+        async with asyncio.timeout(15):
+            while c.jobs.activity()["busy"]:
+                await asyncio.sleep(0.1)
+        assert (cfg.output_dir / jid / "000.mp4").read_bytes() == data
+    finally:
+        await c.close()
+    c = GenerationController(cfg, transport=httpx.MockTransport(respond))
+    try:
+        result = await c.invoke("jobs.status", {"job_id": "recent:completed"}, context=owner)
+        assert result["jobs"][0]["job_id"] == jid
+        assert "Ocean" not in str(result)
+    finally:
+        await c.close()
