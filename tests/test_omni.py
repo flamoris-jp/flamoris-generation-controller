@@ -5,13 +5,13 @@ import json
 import av
 import httpx
 import pytest
-from flamoris_generation_controller.config import Settings
-from flamoris_generation_controller.providers.base import SubmissionRejected
 from PIL import Image
 
 from flamoris_generation_controller import omni
+from flamoris_generation_controller.config import Settings
 from flamoris_generation_controller.nano import ENDPOINT
 from flamoris_generation_controller.omni import MODEL, OmniParameters, OmniProvider
+from flamoris_generation_controller.providers.base import SubmissionRejected
 from flamoris_generation_controller.runtime import GenerationController
 
 
@@ -331,9 +331,8 @@ async def test_legacy_wait_requires_explicit_local_cancel(tmp_path):
 
 
 async def test_active_search_and_confirmed_closure_are_scoped(tmp_path):
-    from flamoris_generation_controller.provenance import ExternalProvenance
-
     from flamoris_generation_controller.contracts import CallerContext
+    from flamoris_generation_controller.provenance import ExternalProvenance
 
     calls = []
 
@@ -374,9 +373,8 @@ async def test_active_search_and_confirmed_closure_are_scoped(tmp_path):
 async def test_monitor_releases_on_completion_without_status_poll(tmp_path):
     import asyncio
 
-    from flamoris_generation_controller.provenance import ExternalProvenance
-
     from flamoris_generation_controller.contracts import CallerContext
+    from flamoris_generation_controller.provenance import ExternalProvenance
 
     data = clip()
 
@@ -411,9 +409,8 @@ async def test_monitor_releases_on_completion_without_status_poll(tmp_path):
 
 
 async def test_internal_wait_detach_is_scoped_and_never_replays(tmp_path):
-    from flamoris_generation_controller.provenance import ExternalProvenance
-
     from flamoris_generation_controller.contracts import CallerContext
+    from flamoris_generation_controller.provenance import ExternalProvenance
 
     calls = []
 
