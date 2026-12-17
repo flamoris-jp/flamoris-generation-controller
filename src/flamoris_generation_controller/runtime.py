@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import logging
 
 import httpx
 from flamoris_update_core.admission import guarded, register_boot
@@ -63,6 +64,8 @@ class GenerationController:
         settings = settings or Settings.from_env()
         self.owner = Authority(settings.output_dir)
         self._closed = False
+        self._monitor = None
+        self._stop_monitor = asyncio.Event()
         self._pending_invocations = 0
         self._idle = asyncio.Event()
         self._idle.set()
@@ -281,9 +284,27 @@ class GenerationController:
         # Cancellation of a host/request waiter cannot release ownership early.
         await asyncio.shield(self._close_task)
 
+    async def _monitor_google(self):
+        while not self._closed:
+            try:
+                await asyncio.wait_for(self._stop_monitor.wait(), timeout=5)
+                return
+            except TimeoutError:
+                pass
+            if self._closed:
+                return
+            self.owner.check()
+            try:
+                await self.jobs.refresh_google()
+            except (ValueError, OSError, RuntimeError):
+                logging.getLogger(__name__).warning("Google job refresh deferred")
+
     async def _shutdown(self):
+        self._stop_monitor.set()
         await self._idle.wait()
         try:
+            if self._monitor:
+                await asyncio.gather(self._monitor, return_exceptions=True)
             await self.providers.close()
         finally:
             self.owner.close()
@@ -330,6 +351,8 @@ class GenerationController:
         if request_type is None:
             raise ControllerError("unknown_operation")
         args = request_type.model_validate(arguments).model_dump()
+        if self._monitor is None or self._monitor.done():
+            self._monitor = asyncio.create_task(self._monitor_google())
         self._pending_invocations += 1
         self._idle.clear()
         try:
@@ -354,6 +377,18 @@ class GenerationController:
         elif operation == "comfy.register" and args["declaration"] is not None:
             specs = await self.client.object_info(args["graph"])
             result = self.workflows.definitions.register(**args, node_specs=specs)
+        elif (
+            operation == "jobs.status"
+            and context.source == "external-mcp"
+            and args["job_id"].startswith("recent")
+        ):
+            result = await self.jobs.recent(args["job_id"], context.provenance)
+        elif (
+            operation == "jobs.cancel"
+            and context.source == "external-mcp"
+            and args["job_id"].startswith("confirmed-")
+        ):
+            result = await self.jobs.reconcile_omni(args["job_id"], context.provenance)
         elif operation == "jobs.submit":
             result = await self.jobs.submit(args["workflow_id"], provenance=context.provenance)
         elif operation == "assets.get":

@@ -254,6 +254,7 @@ class JobStore:
         if provenance is not None and not isinstance(provenance, ExternalProvenance):
             raise ValueError("External provenance must come from trusted ingress")
         request = self._validated_request(workflow_id)
+        await self.refresh_google()
         async with self._submit_lock:
             active = self._active_job()
             if active is not None:
@@ -861,6 +862,133 @@ class JobStore:
                 job.snapshot = await provider.cancel(job.provider_execution_id)
             await self._release_if_terminal(job_id, job)
             return self._metadata(job)
+
+    async def refresh_google(self):
+        """Settle only acknowledged Google workers, even after the caller disconnects."""
+        job = self._jobs.get(self._active_job_id)
+        if not job or job.provider_id not in {"gemini", "gemini-omni"}:
+            return
+        async with job.lock:
+            if self._active_job_id == job.job_id and job.provider_execution_id:
+                await self._refresh(job.job_id, job)
+                if (
+                    job.provider_id == "gemini-omni"
+                    and job.snapshot.status == "unknown"
+                    and self.providers.get(job.provider_id).delivery_stopped(job.job_id)
+                ):
+                    job.snapshot = JobSnapshot(
+                        "failed", job.snapshot.error, metadata={"remote_status": "completed"}
+                    )
+                    await self._release_if_terminal(job.job_id, job)
+
+    async def recent(self, query, actor):
+        """Bounded metadata, only for jobs with the same verified external identity."""
+        if not isinstance(actor, ExternalProvenance):
+            raise ValueError("Verified caller required")
+        match = re.fullmatch(
+            r"recent(?::(all|active|queued|running|unknown|completed|failed|cancelled))?"
+            r"(?::([a-z0-9._-]{1,64}))?",
+            query,
+        )
+        if not match:
+            raise ValueError("Use recent[:state[:provider]]")
+        state, provider = match.groups()
+        await self.refresh_google()
+        items = []
+
+        def add(jid, status, source, operation, count, stage=None, code=None):
+            active = self._active_job_id == jid
+            if state == "active" and not active:
+                return
+            if state not in (None, "all", "active", status) or (provider and provider != source):
+                return
+            items.append(
+                {
+                    "job_id": jid,
+                    "status": status,
+                    "provider": source,
+                    "operation": operation,
+                    "active": active,
+                    "output_count": count,
+                    "stage": stage,
+                    "code": code,
+                }
+            )
+
+        for job in reversed(self._jobs.values()):
+            if job.external_provenance != actor:
+                continue
+            snap = job.snapshot
+            stage = snap.metadata.get("stage")
+            code = (snap.error or {}).get("code")
+            add(
+                job.job_id,
+                snap.status,
+                job.provider_id,
+                job.operation,
+                max(0, len(snap.outputs) - len(job.deleted_outputs)),
+                stage
+                if stage
+                in (
+                    "acknowledgement",
+                    "submit",
+                    "resume",
+                    "generation",
+                    "response",
+                    "download",
+                    "validation",
+                    "save",
+                )
+                else None,
+                code
+                if isinstance(code, str) and re.fullmatch(r"(?:omni|gemini)_[a-z0-9_]{1,64}", code)
+                else None,
+            )
+            if len(items) >= 20:
+                break
+        if len(items) < 20 and state in (None, "all", "completed"):
+            scanned = 0
+            for row in reversed(self._external_index()["jobs"]):
+                jid = row["job_id"]
+                if row["actor"] != actor.model_dump() or jid in self._jobs:
+                    continue
+                scanned += 1
+                try:
+                    archived = await self._archived_status(jid)
+                    if archived.get("external_provenance") == row["actor"]:
+                        add(
+                            jid,
+                            "completed",
+                            archived["provider_id"],
+                            archived["operation"],
+                            archived["output_count"],
+                        )
+                except (ValueError, OSError):
+                    pass
+                if len(items) >= 20 or scanned >= 32:
+                    break
+        return {"jobs": items, "limit": 20}
+
+    async def reconcile_omni(self, identifier, actor):
+        """Explicit external terminal attestation for an unacknowledged, stopped worker."""
+        match = re.fullmatch(r"confirmed-(completed|failed|cancelled):([a-f0-9]{32})", identifier)
+        if not match or not isinstance(actor, ExternalProvenance):
+            raise ValueError("Verified terminal confirmation required")
+        outcome, jid = match.groups()
+        job = self._get(jid)
+        async with job.lock:
+            if (
+                job.provider_id != "gemini-omni"
+                or job.provider_execution_id != jid
+                or job.external_provenance != actor
+                or self._active_job_id != jid
+                or job.snapshot.status != "unknown"
+            ):
+                raise ValueError("No matching unknown Omni wait")
+            provider = self.providers.get(job.provider_id)
+            job.snapshot = await provider.close_verified_wait(jid, outcome)
+            await self._release_if_terminal(jid, job)
+            return {"job_id": jid, "status": job.snapshot.status, "error": job.snapshot.error}
 
     def activity(self) -> dict[str, object]:
         active = self._active_job()

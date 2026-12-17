@@ -59,3 +59,11 @@ response stays unknown. Never auto-resubmit. See the
 Submit Gemini Omni as a stored background interaction. Checkpoint the opaque ID privately and resume retrieval on status after interruption or restart. No paid replay. Distinguish submit, generation, response, download, validation and save failures. Explicit cancellation can close a restored legacy local wait without claiming Google cancellation. Live and unacknowledged new submissions remain protected.
 
 Poll the original job. After a generation or download interruption, wait 30 seconds before checking again. If the initial connection fails before receipt of the Google ID, reconcile independently. Never assume an unknown request is free. For a restored pre-receipt wait, confirm completion externally before explicitly closing the local wait. This does not remove provider files or reverse charges.
+
+## Monitoring and reconciliation
+
+The shared controller checks active Nano Banana and Omni work every five seconds after invocation and before admission. An acknowledged successful job keeps its media and becomes completed. If Google confirms video completion but local validation fails or bounded download recovery runs out, the local delivery fails and releases the slot. Unknown acceptance stays reserved.
+
+Use jobs.status with job_id "recent", "recent:active", "recent:unknown:gemini-omni" or "recent:completed:gemini". Results include up to 20 jobs of the verified caller in this process plus eligible recent completed archives (up to 32 archive candidates). No prompts, media, credentials or upstream identifiers are included.
+
+An unacknowledged Omni submission cannot be polled at Google without a confirmed interaction ID. Check the exact request independently. Only after verifying a terminal outcome, the same signed caller can use jobs.cancel with job_id "confirmed-completed:<job_id>", "confirmed-failed:<job_id>" or "confirmed-cancelled:<job_id>". This records the attestation, ends only a stopped local wait and never claims a Google cancellation, downloads a result or authorizes resubmission. Plain cancellation cannot attest an outcome. Never infer completion from elapsed time.

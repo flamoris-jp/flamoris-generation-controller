@@ -1,3 +1,3 @@
-# Generation Controller 2.2.3
+# Generation Controller 2.2.4
 
-Default new Omni requests to upscaled 1080p when resolution is omitted. Honor explicit 360p and 720p selections. Image settings and charge confirmation stay unchanged.
+Refresh active Google jobs independently of the caller. Search recent metadata using the existing signed jobs.status contract. An ambiguous submission remains reserved until a matching caller explicitly attests to a verified terminal outcome. No new paid requests or automatic POST replay.
