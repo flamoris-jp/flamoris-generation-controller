@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.5.0 adds [operator-authorized LoRA listing and registration](docs/LORA_TRAINING.md#opt-in-registration-250). Disabled by default.
+
 Version 2.4.0 supports [one to four LoRA training sheets](docs/LORA_TRAINING.md) per job with independent captioned crops.
 
 Version 2.3.0 adds [optional LoRA sheet training](docs/LORA_TRAINING.md) through the existing Generation MCP tools.
