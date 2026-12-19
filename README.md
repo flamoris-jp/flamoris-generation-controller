@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.3.0 adds [optional LoRA sheet training](docs/LORA_TRAINING.md) through the existing Generation MCP tools.
+
 Version 2.2.5 adds [opt-in Google image and video workflows](docs/NANO_BANANA.md). Each route supports unlimited or capped usage. Default configuration does not send media to Google.
 
 **2.0.0 removes standalone YuE2 execution.** Review the [migration steps](docs/YUE2_NATIVE_MUSIC.md#standalone-migration) before upgrading. ComfyUI composition and music generation keep their schema-15 templates.

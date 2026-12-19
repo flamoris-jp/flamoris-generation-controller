@@ -1,3 +1,3 @@
-# Generation Controller 2.2.5
+# Generation Controller 2.3.0
 
-Add internal, owner-bound Omni wait inspection and explicit local release for stopped, unacknowledged workers. Preserve unknown remote outcome and durable audit. No Google cancellation or replay. Test with mock transport and restart.
+Add opt-in LoRA sheet training, paired previews and a bounded weight receipt through the shared job authority. Review node policy and storage before enabling.

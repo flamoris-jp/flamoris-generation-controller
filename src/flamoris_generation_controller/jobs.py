@@ -25,6 +25,7 @@ from .retention import RetentionStore
 from .workflows import (
     RETIRED_SCHEMAS,
     AnyRecipe,
+    DeclaredRecipe,
     RetiredRecipeError,
     WorkflowStore,
     checked_id,
@@ -559,6 +560,14 @@ class JobStore:
             result["files"] = []
             if job.snapshot.status == "completed":
                 provider = self.providers.get(job.provider_id)
+                if isinstance(job.recipe, DeclaredRecipe):
+                    from .lora_training import is_training
+
+                    graph = self.workflows.definitions.get(job.recipe.definition_id)[1]
+                    if is_training(graph):
+                        result["lora"] = await provider.training_receipt(
+                            job_id, graph["7"]["inputs"]
+                        )
                 for index, output in enumerate(job.snapshot.outputs):
                     suffix = Path(output.filename).suffix.lower()
                     if index in job.deleted_outputs:

@@ -375,6 +375,11 @@ class GenerationController:
         elif operation == "models.list":
             result = {"models": self.catalog.list(args["kind"])}
         elif operation == "comfy.register" and args["declaration"] is not None:
+            from .lora_training import PROFILE, compile_sheet
+
+            if args["declaration"] == PROFILE:
+                graph, declaration = compile_sheet(args["graph"])
+                args = {**args, "graph": graph, "declaration": declaration}
             specs = await self.client.object_info(args["graph"])
             result = self.workflows.definitions.register(**args, node_specs=specs)
         elif (
@@ -390,6 +395,15 @@ class GenerationController:
         ):
             result = await self.jobs.reconcile_omni(args["job_id"], context.provenance)
         elif operation == "jobs.submit":
+            if context.source != "external-mcp":
+                from .lora_training import is_training
+                from .workflows import DeclaredRecipe
+
+                recipe = self.workflows.get(args["workflow_id"])
+                if isinstance(recipe, DeclaredRecipe):
+                    graph = self.workflows.definitions.get(recipe.definition_id)[1]
+                    if is_training(graph):
+                        raise ControllerError("forbidden")
             result = await self.jobs.submit(args["workflow_id"], provenance=context.provenance)
         elif operation == "assets.get":
             asset, data, media_format = await self.jobs.get_asset(args["asset_id"])
