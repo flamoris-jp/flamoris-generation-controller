@@ -511,8 +511,12 @@ class ComfyUIProvider:
                         if len(data) > 8 * 1024**2:
                             raise ValueError("Reference image exceeds byte limit")
                     payload = bytes(data)
-                    decode_image(payload, reader.metadata["mime_type"])
+                    dimensions = decode_image(payload, reader.metadata["mime_type"])
                     if isinstance(recipe, DeclaredRecipe):
+                        from ..lora_training import check_dimensions, is_training
+
+                        if is_training(prompt):
+                            check_dimensions(prompt, dimensions)
                         decl = self.workflows.definitions.get(recipe.definition_id)[2]
                         expected = contract(prompt, decl)
                         if expected is not None:
@@ -773,6 +777,12 @@ class ComfyUIProvider:
         if execution_id in self._videos:
             await self._verify_video(execution_id, data)
         return data
+
+    async def training_receipt(self, job_id, training):
+        from ..lora_training import receipt
+
+        async with asyncio.timeout(60):
+            return await receipt(self.client, job_id, training)
 
     async def close(self) -> None:
         await self.client.close()

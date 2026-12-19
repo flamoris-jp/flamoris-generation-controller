@@ -197,6 +197,11 @@ def validate(graph, declaration, node_specs, allowed_nodes):
         if cls not in node_specs:
             raise ValueError(f"Node {node_id} ({cls[:120]}): node is not installed")
         normalized[node_id] = {"class_type": cls, "inputs": deepcopy(node["inputs"])}
+    from .lora_training import check_graph, is_training
+
+    training = is_training(normalized)
+    if training:
+        check_graph(normalized, decl)
     output = decl.output
     video = getattr(decl, "video", None)
     output_class = "SaveVideo" if video else "SaveImage"
@@ -274,7 +279,8 @@ def validate(graph, declaration, node_specs, allowed_nodes):
         schema = node_specs[node["class_type"]]
         if not isinstance(schema, dict) or type(schema.get("output")) is not list:
             raise ValueError(f"Node {node_id}: invalid installed specification")
-        if bool(schema.get("output_node")) != (node_id == output.node):
+        is_output = node_id == output.node or (training and node_id == "8")
+        if bool(schema.get("output_node")) != is_output:
             raise ValueError(f"Node {node_id}: undeclared output/side-effect node")
         groups = schema.get("input", {})
         required = groups.get("required", {})
@@ -345,6 +351,8 @@ def validate(graph, declaration, node_specs, allowed_nodes):
         visited.add(node)
 
     visit(output.node)
+    if training:
+        visit("8")
     if visited != set(normalized):
         raise ValueError("ComfyWorkFlow contains nodes unreachable from declared image output")
     if video:
@@ -381,4 +389,8 @@ def render(graph, decl, parameters, *, job_id=None):
     prompt[decl.output.node]["inputs"][decl.output.prefix_input] = "flamoris" + (
         "/" + job_id if job_id else ""
     )
+    if job_id and prompt.get("8", {}).get("class_type") == "SaveLoRA":
+        from .lora_training import weight_prefix
+
+        prompt["8"]["inputs"]["prefix"] = weight_prefix(job_id)
     return prompt
