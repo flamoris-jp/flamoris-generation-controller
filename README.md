@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.4.0 supports [one to four LoRA training sheets](docs/LORA_TRAINING.md) per job with independent captioned crops.
+
 Version 2.3.0 adds [optional LoRA sheet training](docs/LORA_TRAINING.md) through the existing Generation MCP tools.
 
 Version 2.2.5 adds [opt-in Google image and video workflows](docs/NANO_BANANA.md). Each route supports unlimited or capped usage. Default configuration does not send media to Google.

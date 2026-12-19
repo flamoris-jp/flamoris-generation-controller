@@ -24,7 +24,12 @@ installation, activation or promotion is performed.
 
 ## Example with synthetic parameters
 
-Upload one managed PNG, JPEG or WebP using inputs.upload.begin/write/finish.
+Upload 1–4 managed PNG, JPEG or WebP images (up to 8 MiB each) using
+inputs.upload.begin/write/finish. Each crop has a one-based source number.
+Omitting source selects 1. Use consecutive numbers with at least one crop per
+image. Bind 1 to sheet, 2 to sheet2, 3 to sheet3 and 4 to sheet4. Each source
+is decoded and checked against its own crop coordinates before submitting.
+Previously registered single-sheet definitions still work without changes.
 Call comfy.register with this example after substituting an installed checkpoint.
 Definitions include captions and are shared. Do not put secrets in them.
 
@@ -35,8 +40,8 @@ Definitions include captions and are shared. Do not put secrets in them.
   "graph": {
     "checkpoint":"example.safetensors",
     "crops":[
-      {"x":0,"y":0,"side":256,"caption":"sample_id, portrait, neutral"},
-      {"x":256,"y":0,"side":256,"caption":"sample_id, portrait, smiling"}
+      {"source":1,"x":0,"y":0,"side":256,"caption":"sample_id, portrait, neutral"},
+      {"source":2,"x":16,"y":0,"side":256,"caption":"sample_id, portrait, smiling"}
     ],
     "preview":"sample_id, portrait, looking away",
     "seed":42, "rank":2, "steps":96
@@ -44,14 +49,14 @@ Definitions include captions and are shared. Do not put secrets in them.
 }
 ```
 
-Supply 1–12 square crops in source pixels, each side 32–2048, inside the image.
+Supply a total of 1–12 square crops in source pixels, each side 32–2048, inside the image.
 Use plain captions and preview text up to 512 characters without slash, backslash,
 colon or leading dollar. The example shows defaults for seed (unsigned 32-bit),
 rank (1–4) and steps (1–256). Training uses 256 px, AdamW, learning rate 0.0001,
 batch 1, checkpointing and offloading. Each run starts from the checkpoint.
 
 Call workflows.build with template set to the returned id and parameters
-`{"sheet":"<managed input ID>"}`. Check the graph, then call jobs.submit once with
+`{"sheet":"<first managed input ID>","sheet2":"<second managed input ID>"}`. Check the graph, then call jobs.submit once with
 workflow_id. Poll jobs.status with job_id. Use jobs.cancel only for that job.
 An uncertain submission must be reconciled, never automatically resubmitted.
 
