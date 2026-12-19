@@ -1,3 +1,9 @@
+# LoRA training limits, 2.6.0
+
+[Generation MCP #117](https://github.com/flamoris-jp/flamoris-generation-mcp/issues/117)
+expands the existing opt-in profile. See [limits and staged acceptance](docs/LORA_TRAINING.md#extended-profile-in-260).
+Synthetic coverage is separate from device qualification.
+
 # Speech speaker guidance — 2026-12-10
 
 Optional Speech speaker guidance overrides. Recipes accept finite Speaker CFG (`cfg_scale_speaker`, 0–10) and KV Scale (`speaker_kv_scale`, greater than 0 and at most 10). Both the resident HTTP and pinned CLI adapters forward explicit values. Omitted/null values retain the prior wire shape and provider defaults. Existing recipes, references and unknown/no-replay behavior are preserved.

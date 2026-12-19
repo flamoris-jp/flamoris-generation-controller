@@ -10,6 +10,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .lora_training import MAX_SOURCES
 from .models import ModelCatalog, model_name
 from .nano import NanoRecipe
 from .nano import descriptor as nano_descriptor
@@ -165,10 +166,11 @@ class DeclaredRecipe(BaseModel):
     template: Literal["registered-comfy"] = "registered-comfy"
     definition_id: str = Field(pattern=r"^comfy-[a-f0-9]{64}$")
     parameters: dict[str, Any] = Field(max_length=64)
-    images: dict[str, str] = Field(default_factory=dict, max_length=4)
+    images: dict[str, str] = Field(default_factory=dict, max_length=MAX_SOURCES)
 
 
 class VideoRecipe(DeclaredRecipe):
+    images: dict[str, str] = Field(default_factory=dict, max_length=4)
     schema_version: Literal[11] = 11
     template: Literal["registered-video"] = "registered-video"
 

@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .contracts import ControllerError, TrainedRegister
 from .durable import Records
-from .lora_training import is_training, verify_header, weight_prefix
+from .lora_training import is_training, training_summary, verify_header, weight_prefix
 from .provenance import archived_provenance
 
 
@@ -142,10 +142,8 @@ class Registry:
         return {
             "job_id": job_id,
             "checkpoint": graph["1"]["inputs"]["ckpt_name"],
-            "seed": params["seed"],
-            "resolution": 256,
-            "crops": sum(n["class_type"] == "ImageCrop" for n in graph.values()),
-            **{k: r[k] for k in ("steps", "rank", "bytes", "sha256", "pairs")},
+            **training_summary(graph),
+            **{k: r[k] for k in ("bytes", "sha256", "pairs")},
         }
 
     def page(self, after=None):

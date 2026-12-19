@@ -4,8 +4,9 @@ import hashlib
 import json
 import math
 import re
+from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from .declared_comfy import Strict
 from .models import model_name
@@ -13,9 +14,34 @@ from .models import model_name
 PROFILE = {"profile": "lora-sheet-v1"}
 TRAINING = {"TrainLoraNode", "SaveLoRA"}
 
+MAX_SOURCES = 32
+MAX_CROPS = 32
+# Checkpoint, train/save/apply and ten preview nodes, one loader per source,
+# four operations per crop, then two joins per additional crop.
+MAX_NODES = 13 + MAX_SOURCES + 4 * MAX_CROPS + 2 * (MAX_CROPS - 1)
+
+
+def source_node(index):
+    # Preserve every original graph ID. Nodes 7–18 and 100–415 are reserved.
+    return index + 1 if index <= 4 else 500 + index
+
+
+def source_role(index):
+    return "sheet" if index == 1 else f"sheet{index}"
+
+
+def training_summary(graph):
+    params = graph["7"]["inputs"]
+    return {
+        "sources": sum(node["class_type"] == "LoadImage" for node in graph.values()),
+        "crops": sum(node["class_type"] == "ImageCrop" for node in graph.values()),
+        "resolution": graph["101"]["inputs"]["width"],
+        **{key: params[key] for key in ("rank", "steps", "seed")},
+    }
+
 
 class Crop(Strict):
-    source: int = Field(default=1, ge=1, le=4)
+    source: int = Field(default=1, ge=1, le=MAX_SOURCES)
     x: int = Field(ge=0, le=4095)
     y: int = Field(ge=0, le=4095)
     side: int = Field(ge=32, le=2048)
@@ -24,11 +50,19 @@ class Crop(Strict):
 
 class Sheet(Strict):
     checkpoint: str = Field(min_length=1, max_length=256)
-    crops: list[Crop] = Field(min_length=1, max_length=12)
+    crops: list[Crop] = Field(min_length=1, max_length=MAX_CROPS)
     preview: str = Field(min_length=1, max_length=512)
     seed: int = Field(default=42, ge=0, le=2**32 - 1)
-    steps: int = Field(default=96, ge=1, le=256)
+    resolution: Literal[256, 512] = 256
+    steps: int = Field(default=96, ge=1, le=480)
     rank: int = Field(default=2, ge=1, le=4)
+
+    @field_validator("resolution", mode="before")
+    @classmethod
+    def integer_size(cls, value):
+        if type(value) is not int:
+            raise ValueError("Training resolution must be the integer 256 or 512")
+        return value
 
 
 def compile_sheet(data):
@@ -47,14 +81,14 @@ def compile_sheet(data):
     bindings = {}
     sheets = {}
     for index in sorted(sources):
-        role = "sheet" if index == 1 else f"sheet{index}"
-        sheets[index] = add(index + 1, "LoadImage", image="$" + role)
+        role = source_role(index)
+        sheets[index] = add(source_node(index), "LoadImage", image="$" + role)
         bindings[role] = {
             "type": "string",
             "role": "managed_input",
             "label": "Training sheet" if index == 1 else f"Training sheet {index}",
             "required": True,
-            "targets": [{"node": str(index + 1), "input": "image"}],
+            "targets": [{"node": str(source_node(index)), "input": "image"}],
         }
     vae, clip = ["1", 2], ["1", 1]
     latents = positive = None
@@ -68,8 +102,8 @@ def compile_sheet(data):
             "ImageScale",
             image=crop,
             upscale_method="bicubic",
-            width=256,
-            height=256,
+            width=s.resolution,
+            height=s.resolution,
             crop="disabled",
         )
         sample = add(n + 2, "VAEEncode", pixels=scale, vae=vae)
@@ -166,15 +200,16 @@ def check_graph(graph, decl):
         def inputs(n):
             return graph[str(n)]["inputs"]
 
+        sources = {str(source_node(i)): i for i in range(1, MAX_SOURCES + 1)}
         crops = [
             dict(
-                source=int(inputs(n)["image"][0]) - 1,
+                source=sources[inputs(n)["image"][0]],
                 x=inputs(n)["x"],
                 y=inputs(n)["y"],
                 side=inputs(n)["width"],
                 caption=inputs(n + 3)["text"],
             )
-            for n in range(100, 220, 10)
+            for n in range(100, 100 + 10 * MAX_CROPS, 10)
             if str(n) in graph
         ]
         expected, schema = compile_sheet(
@@ -182,6 +217,7 @@ def check_graph(graph, decl):
                 checkpoint=inputs(1)["ckpt_name"],
                 crops=crops,
                 preview=inputs(12)["text"],
+                resolution=inputs(101)["width"],
                 **{k: inputs(7)[k] for k in ("seed", "rank", "steps")},
             )
         )
@@ -204,7 +240,11 @@ def check_graph(graph, decl):
     raise ValueError("Only the bounded LoRA sheet graph is supported")
 
 
-def check_dimensions(prompt, dimensions, source):
+class TrainingInputError(ValueError):
+    """Safe, actionable validation error for an operator-supplied training input."""
+
+
+def check_dimensions(prompt, dimensions, source, role="sheet"):
     for node in prompt.values():
         if node["class_type"] == "ImageCrop":
             c = node["inputs"]
@@ -214,7 +254,10 @@ def check_dimensions(prompt, dimensions, source):
                 c["x"] + c["width"] > dimensions["width"]
                 or c["y"] + c["height"] > dimensions["height"]
             ):
-                raise ValueError("Training crop outside sheet")
+                raise TrainingInputError(
+                    f"Training crop outside sheet ({role}, "
+                    f"{dimensions['width']}x{dimensions['height']})"
+                )
 
 
 def weight_prefix(job_id):

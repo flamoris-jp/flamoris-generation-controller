@@ -1,3 +1,6 @@
-# Generation Controller 2.5.0
+# Generation Controller 2.6.0
 
-Opt-in promotion of caller-owned LoRA training receipts with bounded verification, no-clobber publication and provider visibility checks. Preserve training receipts on status refresh. Internal HTTP unchanged.
+LoRA training supports up to 32 source images and 32 captioned crops in total,
+256 or 512 px training and up to 480 steps. Existing definitions, defaults,
+rank 1–4 and paired previews are preserved. Receipts report the effective
+training settings. Check device capacity in stages before long runs.

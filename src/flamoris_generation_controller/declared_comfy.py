@@ -130,6 +130,22 @@ def widget(value, definition, *, where, placeholder=False):
         raise ValueError(f"{where}: input requires a typed node connection")
 
 
+def check_node_count(graph):
+    from .lora_training import MAX_NODES, TRAINING
+
+    if type(graph) is not dict or not 1 <= len(graph) <= MAX_NODES:
+        raise ValueError(f"Expected 1–128 nodes or up to {MAX_NODES} for LoRA training")
+    if len(graph) > 128:
+        # Bound installed-node lookups even before full topology validation.
+        classes = {
+            node.get("class_type")
+            for node in graph.values()
+            if type(node) is dict and type(node.get("class_type")) is str
+        }
+        if not TRAINING <= classes or len(classes) > 16:
+            raise ValueError("Only the bounded LoRA training graph may exceed 128 nodes")
+
+
 def validate(graph, declaration, node_specs, allowed_nodes):
     from .video import parse_declaration
 
@@ -176,8 +192,7 @@ def validate(graph, declaration, node_specs, allowed_nodes):
                     )
                 ):
                     raise ValueError("Unsupported installed ComfyUI choices")
-    if type(graph) is not dict or not 1 <= len(graph) <= 128:
-        raise ValueError("Declared ComfyWorkFlow requires 1–128 nodes")
+    check_node_count(graph)
     if len(json.dumps([graph, declaration], allow_nan=False).encode()) > MAX_BYTES:
         raise ValueError("Declared ComfyWorkFlow exceeds byte limit")
     normalized = {}
@@ -212,7 +227,7 @@ def validate(graph, declaration, node_specs, allowed_nodes):
 
         node_specs = video_node_specs(normalized, decl, node_specs)
     covered = {(output.node, output.prefix_input): "output"}
-    if sum(spec.role == "managed_input" for spec in decl.parameters.values()) > 4:
+    if not training and sum(spec.role == "managed_input" for spec in decl.parameters.values()) > 4:
         raise ValueError("At most four managed images are supported per job")
     for name, spec in decl.parameters.items():
         if name in {"constant", "output"} or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):

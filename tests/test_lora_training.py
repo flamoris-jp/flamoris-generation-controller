@@ -52,7 +52,19 @@ def specs(graph):
 
 
 @pytest.mark.parametrize(
-    "key,value", [("steps", 257), ("rank", 5), ("crops", []), ("prefix", "custom")]
+    "key,value",
+    [
+        ("steps", 481),
+        ("steps", 0),
+        ("rank", 0),
+        ("resolution", 1024),
+        ("resolution", 256.0),
+        ("resolution", "512"),
+        ("crops", DATA["crops"] * 5),
+        ("rank", 5),
+        ("crops", []),
+        ("prefix", "custom"),
+    ],
 )
 def test_bounds(key, value):
     with pytest.raises(ValueError):
@@ -75,7 +87,7 @@ def test_no_raw_override_or_unapproved_training():
             validate(graph, decl, info, set(info))
 
 
-@pytest.mark.parametrize("source", [0, 2, 5, True, "1"])
+@pytest.mark.parametrize("source", [0, 2, 5, 33, True, "1"])
 def test_invalid_or_gapped_source(source):
     with pytest.raises(ValueError):
         compile_sheet({**DATA, "crops": [dict(DATA["crops"][0], source=source)]})
@@ -83,7 +95,16 @@ def test_invalid_or_gapped_source(source):
 
 def test_four_sheets():
     crops = [dict(DATA["crops"][0], source=1 + i % 4, caption=f"pose {i}") for i in range(12)]
-    graph, decl = compile_sheet({**DATA, "crops": crops})
+    legacy = {**DATA, "crops": crops, "steps": 168}
+    graph, decl = compile_sheet(legacy)
+    assert (graph, decl) == compile_sheet(dict(legacy, resolution=256, rank=2, seed=42))
+    # Fingerprint of the synthetic graph and bindings produced by 2.5.0.
+    raw = json.dumps((graph, decl), sort_keys=True).encode()
+    assert hashlib.sha256(raw).hexdigest() == (
+        "26b93c141d797580ac65fdbe8cd1051781d202161797f2d635fdc92356fa5572"
+    )
+    assert graph["7"]["inputs"]["steps"] == 168
+    assert graph["101"]["inputs"]["width"] == 256
     info = specs(graph)
     validate(graph, decl, info, set(info))
     for i, crop in enumerate(crops):
@@ -94,9 +115,44 @@ def test_four_sheets():
         validate(graph, decl, info, set(info))
 
 
-@pytest.mark.parametrize("multiple", [False, True])
+@pytest.mark.parametrize("count", [1, 5, 32])
+def test_maximum_crops_preserve_source_and_training_order(count):
+    crops = [
+        dict(source=1 + (31 - i) % count, x=i, y=0, side=32, caption=f"pose {i}") for i in range(32)
+    ]
+    graph, decl = compile_sheet(dict(DATA, crops=crops, resolution=512, steps=480, rank=4))
+    info = specs(graph)
+    validate(graph, decl, info, set(info))
+    assert len(graph) == 203 + count
+    for i, crop in enumerate(crops):
+        n = 100 + 10 * i
+        role = "sheet" if crop["source"] == 1 else f"sheet{crop['source']}"
+        loader = graph[graph[str(n)]["inputs"]["image"][0]]
+        assert loader["inputs"]["image"] == "$" + role
+        assert graph[str(n + 3)]["inputs"]["text"] == crop["caption"]
+        assert graph[str(n + 1)]["inputs"]["width"] == 512
+        if i:
+            assert graph[str(n + 4)]["inputs"]["samples2"] == [str(n + 2), 0]
+            assert graph[str(n + 5)]["inputs"]["conditioning_2"] == [str(n + 3), 0]
+    graph["411"]["inputs"]["height"] = 256
+    with pytest.raises(ValueError, match="bounded"):
+        validate(graph, decl, info, set(info))
+
+
+def test_large_graph_exception_is_training_only():
+    graph, decl = compile_sheet(DATA)
+    graph.update({str(800 + i): graph["100"] for i in range(129)})
+    del graph["7"]
+    info = specs(compile_sheet(DATA)[0])
+    with pytest.raises(ValueError, match="128"):
+        validate(graph, decl, info, set(info))
+
+
+@pytest.mark.parametrize("multiple", [1, 2, 32])
 @pytest.mark.parametrize("width", [223, 224])
-async def test_mcp_training(tmp_path, width, multiple):
+async def test_mcp_training(tmp_path, width, multiple, monkeypatch):
+    large = multiple == 32
+    steps, rank, resolution = (480, 4, 512) if large else (96, 2, 256)
     info = specs(compile_sheet(DATA)[0])
     settings = Settings(
         model_root=tmp_path / "models",
@@ -110,7 +166,7 @@ async def test_mcp_training(tmp_path, width, multiple):
     root.mkdir(parents=True)
     (root / DATA["checkpoint"]).write_bytes(b"fake")
     posts = []
-    actor = ExternalProvenance(issuer="test", subject="one") if multiple else None
+    actor = ExternalProvenance(issuer="test", subject="one") if multiple > 1 else None
     models = settings.model_root / "loras"
     models.mkdir()
     settings.comfyui_output_root = tmp_path / "weights"
@@ -141,15 +197,19 @@ async def test_mcp_training(tmp_path, width, multiple):
         if path == "/view":
             if request.url.params["filename"].endswith(".png"):
                 return httpx.Response(200, content=raw)
-            assert request.url.params["filename"] == "adapter_96_steps_00001_.safetensors"
+            assert request.url.params["filename"] == f"adapter_{steps}_steps_00001_.safetensors"
             header = json.dumps(
                 {
-                    "a.lora_down.weight": dict(dtype="BF16", shape=[2, 1], data_offsets=[0, 4]),
-                    "a.lora_up.weight": dict(dtype="BF16", shape=[1, 2], data_offsets=[4, 8]),
+                    "a.lora_down.weight": dict(
+                        dtype="BF16", shape=[rank, 1], data_offsets=[0, 2 * rank]
+                    ),
+                    "a.lora_up.weight": dict(
+                        dtype="BF16", shape=[1, rank], data_offsets=[2 * rank, 4 * rank]
+                    ),
                 }
             ).encode()
             return httpx.Response(
-                200, content=len(header).to_bytes(8, "little") + header + bytes(8)
+                200, content=len(header).to_bytes(8, "little") + header + bytes(4 * rank)
             )
         if path == "/queue":
             return httpx.Response(200, json={"queue_running": [], "queue_pending": []})
@@ -162,12 +222,24 @@ async def test_mcp_training(tmp_path, width, multiple):
 
     try:
         data = deepcopy(DATA)
-        if multiple:
+        if large:
+            data.update(
+                steps=steps,
+                rank=rank,
+                resolution=resolution,
+                crops=[
+                    dict(source=i + 1, x=192 if i == 31 else 0, y=0, side=32, caption=f"pose {i}")
+                    for i in range(32)
+                ],
+            )
+        elif multiple > 1:
             for crop in data["crops"][1:]:
                 crop["source"] = 2
         reg = await invoke("comfy.register", name="LoRA test", graph=data, declaration=PROFILE)
         params = {}
-        for role, w in ({"sheet": 32, "sheet2": width} if multiple else {"sheet": width}).items():
+        for i in range(1, multiple + 1):
+            role = "sheet" if i == 1 else f"sheet{i}"
+            w = width if i == multiple else 32
             buf = io.BytesIO()
             Image.new("RGB", (w, 32)).save(buf, format="PNG")
             raw = buf.getvalue()
@@ -176,7 +248,7 @@ async def test_mcp_training(tmp_path, width, multiple):
             await controller.uploads.begin(key, "image/png", len(raw), sha)
             await controller.uploads.write(key, 0, base64.b64encode(raw).decode(), sha)
             params[role] = (await controller.uploads.finish(key))["input_id"]
-        if multiple:
+        if multiple > 1:
             with pytest.raises(ValueError):
                 await invoke(
                     "workflows.build", template=reg["id"], parameters={"sheet": params["sheet"]}
@@ -186,23 +258,45 @@ async def test_mcp_training(tmp_path, width, multiple):
         with pytest.raises(ControllerError):
             await controller.invoke("jobs.submit", submit, context=CallerContext.internal())
         if width < 224:
-            with pytest.raises(SubmissionRejected):
+            with pytest.raises(SubmissionRejected, match="outside sheet"):
                 await invoke("jobs.submit", **submit)
             assert not posts
             return
+        if large:
+            # Simulate an exhausted aggregate budget without allocating 128 MiB.
+            with monkeypatch.context() as patch:
+                patch.setattr("flamoris_generation_controller.inputs.MAX_JOB_BYTES", len(raw) * 2)
+                with pytest.raises(SubmissionRejected, match="128 MiB"):
+                    await invoke("jobs.submit", **submit)
+            assert not posts
+            assert not (await invoke("system.health"))["busy"]
         job = await invoke("jobs.submit", **submit)
         jid = job["job_id"]
         assert len(posts) == 1
         graph = posts[0]
         assert graph["8"]["inputs"]["prefix"] == f"flamoris-lora/{jid}/adapter"
         assert graph["2"]["inputs"]["image"] != "$sheet"
-        if multiple:
+        if multiple > 1:
             assert graph["3"]["inputs"]["image"] not in {"$sheet2", graph["2"]["inputs"]["image"]}
             assert graph["110"]["inputs"]["image"] == ["3", 0]
             assert {k: v["input_id"] for k, v in job["managed_inputs"].items()} == params
-        assert graph["7"]["inputs"]["steps"] == 96
+        assert graph["7"]["inputs"]["steps"] == steps
+        assert graph["101"]["inputs"]["width"] == resolution
+        assert graph["10"]["inputs"]["width"] == 512
+        if large:
+            await controller.close()
+            controller = GenerationController(settings, transport=httpx.MockTransport(handle))
         assert (await invoke("jobs.status", job_id=jid))["status"] == "completed"
         result = await invoke("jobs.result", job_id=jid)
+        expected = dict(
+            sources=multiple,
+            crops=len(data["crops"]),
+            resolution=resolution,
+            rank=rank,
+            steps=steps,
+            seed=42,
+        )
+        assert expected.items() <= result["lora"].items()
         assert result["lora"]["pairs"] == 1
         assert len(result["files"]) == 2
         assert len(posts) == 1
@@ -213,17 +307,19 @@ async def test_mcp_training(tmp_path, width, multiple):
         with pytest.raises(ControllerError, match="forbidden"):
             await invoke("loras.list")
         actor = ExternalProvenance(issuer="test", subject="two")
-        grant = LoraGrant(**actor.model_dump(), legacy_jobs=[jid] if multiple else [])
+        grant = LoraGrant(**actor.model_dump(), legacy_jobs=[jid] if multiple > 1 else [])
         settings.lora_grants = [grant]
         assert (await invoke("loras.list"))["loras"] == []
-        if multiple:
+        if multiple > 1:
             actor = ExternalProvenance(issuer="test", subject="one")
             grant.subject = actor.subject
         else:
             grant.legacy_jobs = [jid]
         (row,) = (await invoke("loras.list"))["loras"]
+        assert expected.items() <= row.items()
+        assert (await invoke("jobs.status", job_id=jid))["archived"]
         assert not row["registered"] and row["sha256"] == result["lora"]["sha256"]
-        if not multiple:
+        if multiple == 1:
             archived = settings.output_dir / jid / "metadata.json"
             data = json.loads(archived.read_text())
             data.pop("lora")
@@ -294,3 +390,19 @@ async def test_mcp_training(tmp_path, width, multiple):
         assert not (await invoke("loras.list"))["loras"][0]["registered"]
     finally:
         await controller.close()
+
+
+@pytest.mark.parametrize("caption", ["", "a" * 513, None, 123, "bad/path", "$unsafe"])
+def test_caption_limits(caption):
+    with pytest.raises(ValueError):
+        g, d = compile_sheet(dict(DATA, crops=[dict(DATA["crops"][0], caption=caption)]))
+        info = specs(compile_sheet(DATA)[0])
+        validate(g, d, info, set(info))
+
+
+def test_training_node_policy_and_installed_bounds():
+    g, d = compile_sheet(dict(DATA, steps=480, rank=4, resolution=512))
+    info = specs(g)
+    info["TrainLoraNode"]["input"]["required"]["steps"] = ["INT", {"max": 256}]
+    with pytest.raises(ValueError, match="installed node range"):
+        validate(g, d, info, set(info))

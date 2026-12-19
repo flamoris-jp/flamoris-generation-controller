@@ -12,6 +12,7 @@ from uuid import uuid4
 from .asset_files import AssetFiles
 from .capabilities import CapabilityRegistry
 from .durable import CommitUnknown, Records
+from .lora_training import MAX_SOURCES, source_role, training_summary
 from .provenance import ExternalProvenance, archived_provenance, provenance_metadata
 from .providers import GenerationRequest, JobSnapshot, ProviderRegistry
 from .providers.base import (
@@ -190,7 +191,11 @@ class JobStore:
     @staticmethod
     def _managed_input_metadata(value):
         """Persist only bounded immutable identity fields, never adapter staging paths."""
-        if not isinstance(value, dict) or len(value) > 4:
+        if (
+            not isinstance(value, dict)
+            or len(value) > MAX_SOURCES
+            or (len(value) > 4 and set(value) != {source_role(i) for i in range(1, len(value) + 1)})
+        ):
             raise ValueError("Invalid managed input reproducibility metadata")
         result = {}
         for name, metadata in value.items():
@@ -570,6 +575,7 @@ class JobStore:
                     graph = self.workflows.definitions.get(job.recipe.definition_id)[1]
                     if is_training(graph):
                         receipt = await provider.training_receipt(job_id, graph["7"]["inputs"])
+                        receipt.update(training_summary(graph))
                         if job.lora_receipt and receipt != job.lora_receipt:
                             raise ValueError("Training receipt changed")
                         job.lora_receipt = dict(receipt)

@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from .asset_files import AssetFiles
 from .input_uploads import MAX_UPLOAD_BYTES, pending_record
+from .lora_training import MAX_SOURCES, TrainingInputError
 from .transfers import CHUNK_BYTES, identity, open_asset
 from .workflows import checked_id
 
@@ -314,7 +315,7 @@ class ManagedInputs:
                     self._remove(input_id)
 
     @asynccontextmanager
-    async def stage(self, job_id, references, allowed_types):
+    async def stage(self, job_id, references, allowed_types, *, training=False):
         """Adapters call this only inside the shared JobStore reservation.
 
         The adapter receives readers, not a caller-selectable staging path.
@@ -326,7 +327,7 @@ class ManagedInputs:
         if (
             self._staging
             or not isinstance(references, dict)
-            or not 1 <= len(references) <= MAX_JOB_INPUTS
+            or not 1 <= len(references) <= (MAX_SOURCES if training else MAX_JOB_INPUTS)
             or set(references) != set(allowed_types)
         ):
             raise ValueError("Invalid, undeclared or busy managed input bindings")
@@ -343,7 +344,14 @@ class ManagedInputs:
                 with AssetFiles(self.root, key, create=False) as files:
                     record = self._record(key, files)
                     total += record["size_bytes"]
-                    if record["mime_type"] not in allowed_types[name] or total > MAX_JOB_BYTES:
+                    if training:
+                        if record["size_bytes"] > MAX_UPLOAD_BYTES:
+                            raise TrainingInputError(f"{name} exceeds the 8 MiB image limit")
+                        if total > MAX_JOB_BYTES:
+                            raise TrainingInputError("LoRA inputs exceed 128 MiB in total")
+                        if record["mime_type"] not in allowed_types[name]:
+                            raise TrainingInputError(f"{name} must be PNG, JPEG or WebP")
+                    elif record["mime_type"] not in allowed_types[name] or total > MAX_JOB_BYTES:
                         raise ValueError("Input binding media type or aggregate limit exceeded")
                     with open_asset(files, "content") as fd:
                         current = identity(os.fstat(fd))

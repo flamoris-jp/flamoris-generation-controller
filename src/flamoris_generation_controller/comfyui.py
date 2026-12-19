@@ -95,8 +95,9 @@ class ComfyUIClient:
         import asyncio
         import json
 
-        if type(graph) is not dict or not 1 <= len(graph) <= 128:
-            raise ValueError("Invalid declared ComfyWorkFlow graph")
+        from .declared_comfy import check_node_count
+
+        check_node_count(graph)
         classes = set()
         for node in graph.values():
             if (
