@@ -1,3 +1,3 @@
-# Generation Controller 2.3.0
+# Generation Controller 2.4.0
 
-Add opt-in LoRA sheet training, paired previews and a bounded weight receipt through the shared job authority. Review node policy and storage before enabling.
+Train on up to four managed source images in one LoRA job. Validate each crop against its own source. Existing one-sheet definitions and node permissions remain valid.

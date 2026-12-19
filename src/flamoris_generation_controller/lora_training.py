@@ -15,6 +15,7 @@ TRAINING = {"TrainLoraNode", "SaveLoRA"}
 
 
 class Crop(Strict):
+    source: int = Field(default=1, ge=1, le=4)
     x: int = Field(ge=0, le=4095)
     y: int = Field(ge=0, le=4095)
     side: int = Field(ge=32, le=2048)
@@ -40,12 +41,28 @@ def compile_sheet(data):
         return [str(n), 0]
 
     base = add(1, "CheckpointLoaderSimple", ckpt_name=s.checkpoint)
-    sheet = add(2, "LoadImage", image="$sheet")
+    sources = {c.source for c in s.crops}
+    if sources != set(range(1, len(sources) + 1)):
+        raise ValueError("Use consecutive training sources starting at 1")
+    bindings = {}
+    sheets = {}
+    for index in sorted(sources):
+        role = "sheet" if index == 1 else f"sheet{index}"
+        sheets[index] = add(index + 1, "LoadImage", image="$" + role)
+        bindings[role] = {
+            "type": "string",
+            "role": "managed_input",
+            "label": "Training sheet" if index == 1 else f"Training sheet {index}",
+            "required": True,
+            "targets": [{"node": str(index + 1), "input": "image"}],
+        }
     vae, clip = ["1", 2], ["1", 1]
     latents = positive = None
     for i, c in enumerate(s.crops):
         n = 100 + 10 * i
-        crop = add(n, "ImageCrop", image=sheet, x=c.x, y=c.y, width=c.side, height=c.side)
+        crop = add(
+            n, "ImageCrop", image=sheets[c.source], x=c.x, y=c.y, width=c.side, height=c.side
+        )
         scale = add(
             n + 1,
             "ImageScale",
@@ -118,19 +135,13 @@ def compile_sheet(data):
         {"node": n, "input": k}
         for n, node in graph.items()
         for k, v in node["inputs"].items()
-        if not isinstance(v, list) and n not in {"1", "2", "18"}
+        if not isinstance(v, list) and n not in {"1", "18"} and node["class_type"] != "LoadImage"
     ]
     return graph, {
         "output": {"node": "18"},
         "constants": constants,
         "parameters": {
-            "sheet": {
-                "type": "string",
-                "role": "managed_input",
-                "label": "Training sheet",
-                "required": True,
-                "targets": [{"node": "2", "input": "image"}],
-            },
+            **bindings,
             "checkpoint": {
                 "type": "string",
                 "role": "model",
@@ -157,6 +168,7 @@ def check_graph(graph, decl):
 
         crops = [
             dict(
+                source=int(inputs(n)["image"][0]) - 1,
                 x=inputs(n)["x"],
                 y=inputs(n)["y"],
                 side=inputs(n)["width"],
@@ -165,7 +177,7 @@ def check_graph(graph, decl):
             for n in range(100, 220, 10)
             if str(n) in graph
         ]
-        expected, _ = compile_sheet(
+        expected, schema = compile_sheet(
             dict(
                 checkpoint=inputs(1)["ckpt_name"],
                 crops=crops,
@@ -173,29 +185,31 @@ def check_graph(graph, decl):
                 **{k: inputs(7)[k] for k in ("seed", "rank", "steps")},
             )
         )
-        model = decl.parameters["checkpoint"]
-        sheet = decl.parameters["sheet"]
+        parameters = schema["parameters"]
         if (
             decl.version == 1
             and decl.output.node == "18"
-            and set(decl.parameters) == {"checkpoint", "sheet"}
-            and model.role == "model"
-            and model.model_kind == "checkpoint"
-            and [(t.node, t.input) for t in model.targets] == [("1", "ckpt_name")]
-            and sheet.role == "managed_input"
-            and [(t.node, t.input) for t in sheet.targets] == [("2", "image")]
+            and set(decl.parameters) == set(parameters)
+            and all(
+                spec.role == parameters[name]["role"]
+                and spec.model_kind == parameters[name].get("model_kind")
+                and [t.model_dump() for t in spec.targets] == parameters[name]["targets"]
+                for name, spec in decl.parameters.items()
+            )
             and json.dumps(graph, sort_keys=True) == json.dumps(expected, sort_keys=True)
         ):
             return
-    except (KeyError, TypeError, ValueError):
+    except (IndexError, KeyError, TypeError, ValueError):
         pass
     raise ValueError("Only the bounded LoRA sheet graph is supported")
 
 
-def check_dimensions(prompt, dimensions):
+def check_dimensions(prompt, dimensions, source):
     for node in prompt.values():
         if node["class_type"] == "ImageCrop":
             c = node["inputs"]
+            if c["image"] != [source, 0]:
+                continue
             if (
                 c["x"] + c["width"] > dimensions["width"]
                 or c["y"] + c["height"] > dimensions["height"]

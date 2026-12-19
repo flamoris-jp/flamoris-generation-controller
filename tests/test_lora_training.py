@@ -4,6 +4,7 @@ import base64
 import hashlib
 import io
 import json
+from copy import deepcopy
 from uuid import uuid4
 
 import httpx
@@ -73,8 +74,28 @@ def test_no_raw_override_or_unapproved_training():
             validate(graph, decl, info, set(info))
 
 
+@pytest.mark.parametrize("source", [0, 2, 5, True, "1"])
+def test_invalid_or_gapped_source(source):
+    with pytest.raises(ValueError):
+        compile_sheet({**DATA, "crops": [dict(DATA["crops"][0], source=source)]})
+
+
+def test_four_sheets():
+    crops = [dict(DATA["crops"][0], source=1 + i % 4, caption=f"pose {i}") for i in range(12)]
+    graph, decl = compile_sheet({**DATA, "crops": crops})
+    info = specs(graph)
+    validate(graph, decl, info, set(info))
+    for i, crop in enumerate(crops):
+        assert graph[str(100 + 10 * i)]["inputs"]["image"] == [str(crop["source"] + 1), 0]
+        assert graph[str(103 + 10 * i)]["inputs"]["text"] == crop["caption"]
+    decl["parameters"]["sheet3"]["targets"][0]["node"] = "2"
+    with pytest.raises(ValueError):
+        validate(graph, decl, info, set(info))
+
+
+@pytest.mark.parametrize("multiple", [False, True])
 @pytest.mark.parametrize("width", [223, 224])
-async def test_mcp_training(tmp_path, width):
+async def test_mcp_training(tmp_path, width, multiple):
     info = specs(compile_sheet(DATA)[0])
     settings = Settings(
         model_root=tmp_path / "models",
@@ -133,16 +154,27 @@ async def test_mcp_training(tmp_path, width):
         return await controller.invoke(op, args, context=CallerContext.external())
 
     try:
-        reg = await invoke("comfy.register", name="LoRA test", graph=DATA, declaration=PROFILE)
-        buf = io.BytesIO()
-        Image.new("RGB", (width, 32)).save(buf, format="PNG")
-        raw = buf.getvalue()
-        key = uuid4().hex
-        sha = hashlib.sha256(raw).hexdigest()
-        await controller.uploads.begin(key, "image/png", len(raw), sha)
-        await controller.uploads.write(key, 0, base64.b64encode(raw).decode(), sha)
-        image = (await controller.uploads.finish(key))["input_id"]
-        built = await invoke("workflows.build", template=reg["id"], parameters={"sheet": image})
+        data = deepcopy(DATA)
+        if multiple:
+            for crop in data["crops"][1:]:
+                crop["source"] = 2
+        reg = await invoke("comfy.register", name="LoRA test", graph=data, declaration=PROFILE)
+        params = {}
+        for role, w in ({"sheet": 32, "sheet2": width} if multiple else {"sheet": width}).items():
+            buf = io.BytesIO()
+            Image.new("RGB", (w, 32)).save(buf, format="PNG")
+            raw = buf.getvalue()
+            key = uuid4().hex
+            sha = hashlib.sha256(raw).hexdigest()
+            await controller.uploads.begin(key, "image/png", len(raw), sha)
+            await controller.uploads.write(key, 0, base64.b64encode(raw).decode(), sha)
+            params[role] = (await controller.uploads.finish(key))["input_id"]
+        if multiple:
+            with pytest.raises(ValueError):
+                await invoke(
+                    "workflows.build", template=reg["id"], parameters={"sheet": params["sheet"]}
+                )
+        built = await invoke("workflows.build", template=reg["id"], parameters=params)
         submit = {"workflow_id": built["workflow_id"]}
         with pytest.raises(ControllerError):
             await controller.invoke("jobs.submit", submit, context=CallerContext.internal())
@@ -157,6 +189,10 @@ async def test_mcp_training(tmp_path, width):
         graph = posts[0]
         assert graph["8"]["inputs"]["prefix"] == f"flamoris-lora/{jid}/adapter"
         assert graph["2"]["inputs"]["image"] != "$sheet"
+        if multiple:
+            assert graph["3"]["inputs"]["image"] not in {"$sheet2", graph["2"]["inputs"]["image"]}
+            assert graph["110"]["inputs"]["image"] == ["3", 0]
+            assert {k: v["input_id"] for k, v in job["managed_inputs"].items()} == params
         assert graph["7"]["inputs"]["steps"] == 96
         assert (await invoke("jobs.status", job_id=jid))["status"] == "completed"
         result = await invoke("jobs.result", job_id=jid)

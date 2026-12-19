@@ -515,9 +515,10 @@ class ComfyUIProvider:
                     if isinstance(recipe, DeclaredRecipe):
                         from ..lora_training import check_dimensions, is_training
 
-                        if is_training(prompt):
-                            check_dimensions(prompt, dimensions)
                         decl = self.workflows.definitions.get(recipe.definition_id)[2]
+                        if is_training(prompt):
+                            source = decl.parameters[role].targets[0].node
+                            check_dimensions(prompt, dimensions, source)
                         expected = contract(prompt, decl)
                         if expected is not None:
                             dimensions = input_dimensions(
@@ -535,8 +536,7 @@ class ComfyUIProvider:
                             }
                     name = self.input_copies.stage(job_id, payload, reader.metadata["mime_type"])
                     if isinstance(recipe, DeclaredRecipe):
-                        declaration = self.workflows.definitions.get(recipe.definition_id)[2]
-                        for target in declaration.parameters[role].targets:
+                        for target in decl.parameters[role].targets:
                             prompt[target.node]["inputs"][target.input] = name
                     else:
                         node = IMAGE_NODES[role] if isinstance(recipe, ReferenceRecipe) else "8"
