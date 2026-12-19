@@ -56,7 +56,30 @@ class UpscaleModelApproval(BaseModel):
 MonthlyCalls = Annotated[int, Field(ge=0, le=10000)] | Literal["unlimited"]
 
 
+class LegacyWeight(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    bytes: int = Field(gt=0, le=256 * 1024**2)
+    pairs: int = Field(gt=0)
+
+
+class LoraGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    issuer: str = Field(min_length=1, max_length=128)
+    subject: str = Field(min_length=1, max_length=128)
+    allow_register: bool = False
+    recovered: dict[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")], LegacyWeight] = Field(
+        default_factory=dict, max_length=128
+    )
+    # Only explicitly attributed anonymous receipts, never another signed actor.
+    legacy_jobs: list[Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]] = Field(
+        default_factory=list, max_length=128
+    )
+
+
 class Settings(BaseModel):
+    lora_grants: list[LoraGrant] = Field(default_factory=list, max_length=128)
+
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     comfyui_url: HttpUrl = HttpUrl("http://localhost:8188")
@@ -209,6 +232,8 @@ class Settings(BaseModel):
         }
         if "FLAMORIS_DECLARED_COMFY_NODES" in os.environ:
             values["declared_comfy_nodes"] = json.loads(os.environ["FLAMORIS_DECLARED_COMFY_NODES"])
+        if "FLAMORIS_LORA_GRANTS" in os.environ:
+            values["lora_grants"] = json.loads(os.environ["FLAMORIS_LORA_GRANTS"] or "[]")
         if "FLAMORIS_MODEL_DIRS" in os.environ:
             values["model_dirs"] = json.loads(os.environ["FLAMORIS_MODEL_DIRS"])
         if "FLAMORIS_IMAGE_UPSCALE_MODELS" in os.environ:

@@ -68,6 +68,7 @@ class Job:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     deleted_outputs: set[int] = field(default_factory=set)
     external_provenance: ExternalProvenance | None = None
+    lora_receipt: dict | None = None
 
 
 class JobStore:
@@ -352,6 +353,7 @@ class JobStore:
         snapshot = job.snapshot.as_dict()
         # Provider response metadata is untrusted and cannot grant client provenance.
         snapshot.pop("external_provenance", None)
+        snapshot.pop("lora", None)
         return {
             **snapshot,
             "job_id": job.job_id,
@@ -386,6 +388,8 @@ class JobStore:
     def _archive_metadata(self, job: Job) -> None:
         """Persist identities without downloading media or restoring execution authority."""
         record = self._metadata(job)
+        if job.lora_receipt:
+            record["lora"] = job.lora_receipt
         output_roles(record["outputs"])
         record["files"] = []
         for index in range(len(job.snapshot.outputs)):
@@ -565,9 +569,11 @@ class JobStore:
 
                     graph = self.workflows.definitions.get(job.recipe.definition_id)[1]
                     if is_training(graph):
-                        result["lora"] = await provider.training_receipt(
-                            job_id, graph["7"]["inputs"]
-                        )
+                        receipt = await provider.training_receipt(job_id, graph["7"]["inputs"])
+                        if job.lora_receipt and receipt != job.lora_receipt:
+                            raise ValueError("Training receipt changed")
+                        job.lora_receipt = dict(receipt)
+                        result["lora"] = receipt
                 for index, output in enumerate(job.snapshot.outputs):
                     suffix = Path(output.filename).suffix.lower()
                     if index in job.deleted_outputs:

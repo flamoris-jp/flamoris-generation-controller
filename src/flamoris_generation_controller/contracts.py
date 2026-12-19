@@ -20,6 +20,16 @@ class Request(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
 
 
+class TrainedList(Request):
+    after: UUID | None = None
+
+
+class TrainedRegister(Request):
+    job_id: UUID
+    model_name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,95}\.safetensors$")
+    sha256: Digest
+
+
 class ModelsList(Request):
     kind: ModelKind | None = None
 
@@ -95,6 +105,9 @@ class UploadWrite(Upload):
     chunk_sha256: Digest
 
 
+EXTERNAL_ONLY = {"loras.list": TrainedList, "loras.register": TrainedRegister}
+
+
 OPERATIONS: dict[str, type[Request]] = {
     "system.health": Request,
     "capabilities.list": Request,
@@ -159,7 +172,7 @@ class CallerContext:
 
     @classmethod
     def external(cls, provenance: ExternalProvenance | None = None):
-        return cls("external-mcp", frozenset(OPERATIONS), provenance)
+        return cls("external-mcp", frozenset(OPERATIONS | EXTERNAL_ONLY), provenance)
 
 
 @dataclass(frozen=True)

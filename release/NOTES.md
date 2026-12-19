@@ -1,3 +1,3 @@
-# Generation Controller 2.4.0
+# Generation Controller 2.5.0
 
-Train on up to four managed source images in one LoRA job. Validate each crop against its own source. Existing one-sheet definitions and node permissions remain valid.
+Opt-in promotion of caller-owned LoRA training receipts with bounded verification, no-clobber publication and provider visibility checks. Preserve training receipts on status refresh. Internal HTTP unchanged.

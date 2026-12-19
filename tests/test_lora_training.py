@@ -11,10 +11,11 @@ import httpx
 import pytest
 from PIL import Image
 
-from flamoris_generation_controller.config import Settings
+from flamoris_generation_controller.config import LegacyWeight, LoraGrant, Settings
 from flamoris_generation_controller.contracts import CallerContext, ControllerError
 from flamoris_generation_controller.declared_comfy import validate
 from flamoris_generation_controller.lora_training import PROFILE, compile_sheet
+from flamoris_generation_controller.provenance import ExternalProvenance
 from flamoris_generation_controller.providers.base import SubmissionRejected
 from flamoris_generation_controller.runtime import GenerationController
 
@@ -109,6 +110,12 @@ async def test_mcp_training(tmp_path, width, multiple):
     root.mkdir(parents=True)
     (root / DATA["checkpoint"]).write_bytes(b"fake")
     posts = []
+    actor = ExternalProvenance(issuer="test", subject="one") if multiple else None
+    models = settings.model_root / "loras"
+    models.mkdir()
+    settings.comfyui_output_root = tmp_path / "weights"
+    choices = []
+    info["LoraLoader"] = {"input": {"required": {"lora_name": [choices]}}}
 
     def handle(request):
         path = request.url.path
@@ -151,7 +158,7 @@ async def test_mcp_training(tmp_path, width, multiple):
     controller = GenerationController(settings, transport=httpx.MockTransport(handle))
 
     async def invoke(op, **args):
-        return await controller.invoke(op, args, context=CallerContext.external())
+        return await controller.invoke(op, args, context=CallerContext.external(actor))
 
     try:
         data = deepcopy(DATA)
@@ -199,5 +206,91 @@ async def test_mcp_training(tmp_path, width, multiple):
         assert result["lora"]["pairs"] == 1
         assert len(result["files"]) == 2
         assert len(posts) == 1
+        await invoke("jobs.status", job_id=jid)
+        await controller.close()
+        # Reopen only the archive, with no live jobs.
+        controller = GenerationController(settings, transport=httpx.MockTransport(handle))
+        with pytest.raises(ControllerError, match="forbidden"):
+            await invoke("loras.list")
+        actor = ExternalProvenance(issuer="test", subject="two")
+        grant = LoraGrant(**actor.model_dump(), legacy_jobs=[jid] if multiple else [])
+        settings.lora_grants = [grant]
+        assert (await invoke("loras.list"))["loras"] == []
+        if multiple:
+            actor = ExternalProvenance(issuer="test", subject="one")
+            grant.subject = actor.subject
+        else:
+            grant.legacy_jobs = [jid]
+        (row,) = (await invoke("loras.list"))["loras"]
+        assert not row["registered"] and row["sha256"] == result["lora"]["sha256"]
+        if not multiple:
+            archived = settings.output_dir / jid / "metadata.json"
+            data = json.loads(archived.read_text())
+            data.pop("lora")
+            archived.write_text(json.dumps(data))
+            assert not (await invoke("loras.list"))["loras"]
+            grant.recovered[jid] = LegacyWeight(**{k: row[k] for k in ("sha256", "bytes", "pairs")})
+        name = "sample_v1.safetensors"
+        args = dict(job_id=jid, model_name=name, sha256=row["sha256"])
+        with pytest.raises(ControllerError, match="forbidden"):
+            await invoke("loras.register", **args)
+        grant.allow_register = True
+        with pytest.raises(ControllerError, match="forbidden"):
+            await controller.invoke("loras.register", args, context=CallerContext.internal())
+        for bad in ["../x.safetensors", "/x.safetensors", "folder/x.safetensors", "x.pt"]:
+            with pytest.raises(ValueError):
+                await invoke("loras.register", **{**args, "model_name": bad})
+        source = settings.comfyui_output_root / result["lora"]["output"]
+        source.parent.mkdir(parents=True)
+        weights = handle(httpx.Request("GET", "http://test/view?filename=" + source.name)).content
+        source.write_bytes(weights)
+        source.chmod(0o600)
+        target = models / name
+        with pytest.raises(ControllerError, match="verification"):
+            await invoke("loras.register", **{**args, "sha256": "a" * 64})
+        source.write_bytes(weights[:-1] + b"x")
+        with pytest.raises(ControllerError, match="verification"):
+            await invoke("loras.register", **args)
+        source.unlink()
+        outside = tmp_path / "other"
+        outside.write_bytes(weights)
+        source.symlink_to(outside)
+        with pytest.raises(ControllerError, match="verification"):
+            await invoke("loras.register", **args)
+        assert not list(models.iterdir())
+        source.unlink()
+        source.write_bytes(weights)
+        source.chmod(0o600)
+        target.symlink_to(outside)
+        with pytest.raises(ControllerError, match="conflict"):
+            await invoke("loras.register", **args)
+        target.unlink()
+        registered = await invoke("loras.register", **args)
+        assert (
+            registered["status"] == "registered" and registered["error"] == "lora_reflection_failed"
+        )
+        choices.append(name)
+        again = await invoke("loras.register", **args)
+        assert again["status"] == "already_registered" and again["ready"]
+        assert target.read_bytes() == source.read_bytes() == weights
+        assert source.stat().st_mode & 0o777 == 0o600
+        assert (await invoke("loras.list"))["loras"][0]["model_name"] == name
+        model = await invoke("models.get", model_id="lora:" + name)
+        assert model in (await invoke("models.list", kind="lora"))["models"]
+        built = await invoke(
+            "workflows.build",
+            template="text-to-image-lora",
+            parameters=dict(
+                checkpoint=DATA["checkpoint"],
+                positive_prompt="portrait",
+                loras=[dict(name=name, strength_model=1.0, strength_clip=0.0)],
+            ),
+        )
+        assert built["workflow_id"] and len(posts) == 1
+        target.write_bytes(b"existing")
+        with pytest.raises(ControllerError, match="conflict"):
+            await invoke("loras.register", **args)
+        assert target.read_bytes() == b"existing"
+        assert not (await invoke("loras.list"))["loras"][0]["registered"]
     finally:
         await controller.close()

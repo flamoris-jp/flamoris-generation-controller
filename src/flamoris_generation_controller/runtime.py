@@ -13,6 +13,7 @@ from .capabilities import Capability, CapabilityRegistry
 from .comfyui import ComfyUIClient
 from .config import Settings
 from .contracts import (
+    EXTERNAL_ONLY,
     INTERNAL_OPERATIONS,
     OPERATIONS,
     AssetContent,
@@ -260,6 +261,7 @@ class GenerationController:
 
             self.settings = settings
             self.catalog = catalog
+            self._lora_lock = asyncio.Lock()
             self.workflows = workflows
             self.client = client
             self.comfyui = comfyui
@@ -342,12 +344,15 @@ class GenerationController:
     async def invoke(self, operation: str, arguments: dict, *, context: CallerContext):
         if not isinstance(context, CallerContext) or operation not in context.permissions:
             raise ControllerError("forbidden")
-        if operation not in OPERATIONS and context.source != "internal-service":
+        if operation in EXTERNAL_ONLY:
+            if context.source != "external-mcp":
+                raise ControllerError("forbidden")
+        elif operation not in OPERATIONS and context.source != "internal-service":
             raise ControllerError("forbidden")
         if self._closed:
             raise ControllerError("authority_unavailable")
         self.owner.check()
-        request_type = INTERNAL_OPERATIONS.get(operation)
+        request_type = EXTERNAL_ONLY.get(operation) or INTERNAL_OPERATIONS.get(operation)
         if request_type is None:
             raise ControllerError("unknown_operation")
         args = request_type.model_validate(arguments).model_dump()
@@ -372,6 +377,12 @@ class GenerationController:
                 if operation == "capabilities.list"
                 else self.capabilities.get(args["capability_id"], availability)
             )
+        elif operation in EXTERNAL_ONLY:
+            from .lora_registry import Registry
+
+            registry = Registry(self, context.provenance, operation)
+            async with self._lora_lock:
+                result = await registry.run(**args)
         elif operation == "models.list":
             result = {"models": self.catalog.list(args["kind"])}
         elif operation == "comfy.register" and args["declaration"] is not None:
