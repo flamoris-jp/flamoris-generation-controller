@@ -12,6 +12,7 @@ from ..comfyui import ComfyUIClient
 from ..durable import Records
 from ..image_decode import decode_image
 from ..image_upscale import contract, input_dimensions, output_item, verified_image
+from ..lora_training import TrainingInputError, check_dimensions, is_training
 from ..models import ModelCatalog
 from ..reference_comfy import IMAGE_NODES, ReferenceRecipe
 from ..seedvc import MAX_OUTPUT_BYTES, SEEDVC_CAPABILITY, SeedVCRecipe
@@ -492,7 +493,10 @@ class ComfyUIProvider:
         output_node = self.workflows.definitions.output_node(recipe) if self.workflows else "7"
         posted = False
         upscale_receipt = None
+        declared = isinstance(recipe, DeclaredRecipe)
+        training = declared and is_training(prompt)
         try:
+            decl = self.workflows.definitions.get(recipe.definition_id)[2] if declared else None
             images = (
                 recipe.images
                 if isinstance(recipe, (ReferenceRecipe, DeclaredRecipe))
@@ -502,6 +506,7 @@ class ComfyUIProvider:
                 job_id,
                 images,
                 {key: {"image/png", "image/jpeg", "image/webp"} for key in images},
+                training=training,
             ) as readers:
                 metadata = {}
                 for role, reader in readers.items():
@@ -512,13 +517,10 @@ class ComfyUIProvider:
                             raise ValueError("Reference image exceeds byte limit")
                     payload = bytes(data)
                     dimensions = decode_image(payload, reader.metadata["mime_type"])
-                    if isinstance(recipe, DeclaredRecipe):
-                        from ..lora_training import check_dimensions, is_training
-
-                        decl = self.workflows.definitions.get(recipe.definition_id)[2]
-                        if is_training(prompt):
+                    if declared:
+                        if training:
                             source = decl.parameters[role].targets[0].node
-                            check_dimensions(prompt, dimensions, source)
+                            check_dimensions(prompt, dimensions, source, role)
                         expected = contract(prompt, decl)
                         if expected is not None:
                             dimensions = input_dimensions(
@@ -563,6 +565,12 @@ class ComfyUIProvider:
                 except (OSError, ValueError):
                     logger.warning("Rejected reference copy requires reconciliation")
                 if isinstance(exc, Exception):
+                    if isinstance(exc, TrainingInputError):
+                        raise SubmissionRejected(str(exc)) from None
+                    if training:
+                        raise SubmissionRejected(
+                            "Training input unavailable, invalid or over staging capacity"
+                        ) from None
                     raise SubmissionRejected(
                         "Reference image staging or validation rejected"
                     ) from None

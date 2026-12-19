@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.6.0 expands [LoRA training](docs/LORA_TRAINING.md) to 32 sources, 32 crops total, 256 or 512 px and up to 480 steps. Existing defaults are unchanged.
+
 Version 2.5.0 adds [operator-authorized LoRA listing and registration](docs/LORA_TRAINING.md#opt-in-registration-250). Disabled by default.
 
 Version 2.4.0 supports [one to four LoRA training sheets](docs/LORA_TRAINING.md) per job with independent captioned crops.

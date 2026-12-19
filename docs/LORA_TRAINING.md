@@ -24,12 +24,12 @@ installation, activation or promotion is performed.
 
 ## Example with synthetic parameters
 
-Upload 1–4 managed PNG, JPEG or WebP images (up to 8 MiB each) using
+Upload 1–32 managed PNG, JPEG or WebP images (up to 8 MiB each, 128 MiB total) using
 inputs.upload.begin/write/finish. Each crop has a one-based source number.
 Omitting source selects 1. Use consecutive numbers with at least one crop per
-image. Bind 1 to sheet, 2 to sheet2, 3 to sheet3 and 4 to sheet4. Each source
+image. Bind 1 to sheet, then use sheet2 through sheet32 in source order. Each source
 is decoded and checked against its own crop coordinates before submitting.
-Previously registered single-sheet definitions still work without changes.
+Previously registered single- and multi-sheet definitions still work without changes.
 Call comfy.register with this example after substituting an installed checkpoint.
 Definitions include captions and are shared. Do not put secrets in them.
 
@@ -44,15 +44,15 @@ Definitions include captions and are shared. Do not put secrets in them.
       {"source":2,"x":16,"y":0,"side":256,"caption":"sample_id, portrait, smiling"}
     ],
     "preview":"sample_id, portrait, looking away",
-    "seed":42, "rank":2, "steps":96
+    "seed":42, "rank":2, "steps":96, "resolution":256
   }
 }
 ```
 
-Supply a total of 1–12 square crops in source pixels, each side 32–2048, inside the image.
+Supply a total of 1–32 square crops in source pixels, each side 32–2048, inside the image.
 Use plain captions and preview text up to 512 characters without slash, backslash,
 colon or leading dollar. The example shows defaults for seed (unsigned 32-bit),
-rank (1–4) and steps (1–256). Training uses 256 px, AdamW, learning rate 0.0001,
+rank (1–4), steps (1–480) and resolution (256 or 512). Training uses AdamW, learning rate 0.0001,
 batch 1, checkpointing and offloading. Each run starts from the checkpoint.
 
 Call workflows.build with template set to the returned id and parameters
@@ -62,12 +62,71 @@ An uncertain submission must be reconciled, never automatically resubmitted.
 
 After completion jobs.result materializes two 512 px previews in order (base then
 adapted, same seed) and returns lora.output relative to ComfyUI output,
-bytes, sha256, steps, rank and pairs. The first save is expected under
+bytes, sha256, pairs, sources, crops, resolution, rank, steps and seed. The first save is expected under
 `flamoris-lora/<job_id>/adapter_<steps>_steps_00001_.safetensors`.
 Receipt verification streams at most 256 MiB, checks BF16 layout and paired ranks,
 and does not load tensors or measure training quality. A missing or incompatible
 weight file can fail result retrieval after execution. Inspect the existing output
 and retry retrieval only. Preview assets remain accessible through assets.list/get.
+
+## Extended profile in 2.6.0
+
+Set graph.resolution to 512 to resize every selected crop to 512 × 512 for
+training. Preview size stays 512 × 512 for either choice. No source, crop,
+caption or step is dropped to fit a limit. A source can have many crops.
+The crop array controls both the latent batch order and the caption order.
+
+For example, given 32 authorized managed image IDs in source order and
+32 matching captions, each image at least 512 × 512, use the following
+arguments for comfy.register and workflows.build respectively.
+
+```python
+assert len(image_ids) == len(captions) == 32
+registration = {
+    "name": "32 portraits",
+    "declaration": {"profile": "lora-sheet-v1"},
+    "graph": {
+        "checkpoint": "example.safetensors",
+        "crops": [
+            {"source": i, "x": 0, "y": 0, "side": 512, "caption": caption}
+            for i, caption in enumerate(captions, 1)
+        ],
+        "resolution": 512,
+        "steps": 480,
+        "rank": 4,
+        "seed": 42,
+        "preview": "sample_id, portrait",
+    },
+}
+parameters = {("sheet" if i == 1 else f"sheet{i}"): key for i, key in enumerate(image_ids, 1)}
+# registered is the result of comfy.register with registration above.
+build = {"template": registered["id"], "parameters": parameters}
+```
+
+Only the validated training graph can exceed the ordinary four-image and
+128-node limits. It uses at most 235 nodes, including the two preview paths.
+The 256 KiB definition budget includes installed node specifications.
+The existing aggregate staging budget counts each binding, including repeated
+IDs. Each source must be a single frame at most 4096 pixels per side.
+Storage quotas, installed widget ranges and operator policy can be tighter.
+The 300-second managed staging deadline covers input preparation and submission,
+not GPU execution. Poll the original job until terminal.
+
+### Staged acceptance on a 16 GiB GPU
+
+Keep a private record of the effective parameters, input bytes, elapsed time
+from submission to terminal status, sampling interval and peak observed VRAM.
+Start with two sources at 512 and a few steps. Then use 32 sources at 512,
+rank 4 and a few steps. Check both previews, the verified receipt and memory
+headroom before running 480 steps with that same dataset. Confirm registration
+and a separate inference using the published model. On OOM, record the failed
+stage and last successful bounds, verify the job is terminal and the slot is
+idle, then test a small job. Stop if status or headroom is uncertain.
+Passing schema or synthetic tests does not establish device capacity.
+
+The 28 MCP tools keep the same wire schemas and annotations. Refresh the
+Generation entry in the Hub catalog to expose the updated registration and
+build descriptions. No new tool, permission or Hub executable is required.
 
 ## Opt-in registration (2.5.0)
 
