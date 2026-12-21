@@ -57,7 +57,15 @@ def specs(graph):
         ("steps", 481),
         ("steps", 0),
         ("rank", 0),
-        ("resolution", 1024),
+        ("resolution", 0),
+        ("resolution", 640),
+        ("resolution", 1025),
+        ("resolution", 768.0),
+        ("resolution", 1024.0),
+        ("resolution", "1024"),
+        ("resolution", True),
+        ("resolution", False),
+        ("resolution", None),
         ("resolution", 256.0),
         ("resolution", "512"),
         ("crops", DATA["crops"] * 5),
@@ -79,6 +87,10 @@ def test_no_raw_override_or_unapproved_training():
     for node, key, value in [
         ("8", "prefix", "other"),
         ("7", "steps", 999),
+        ("101", "width", 640),
+        ("101", "width", 256.0),
+        ("111", "height", 768),
+        ("10", "width", 1024),
         ("7", "offloading", False),
     ]:
         graph, decl = compile_sheet(DATA)
@@ -116,25 +128,36 @@ def test_four_sheets():
 
 
 @pytest.mark.parametrize("count", [1, 5, 32])
-def test_maximum_crops_preserve_source_and_training_order(count):
+@pytest.mark.parametrize("resolution", [256, 512, 768, 1024])
+def test_maximum_crops_preserve_source_and_training_order(count, resolution):
     crops = [
         dict(source=1 + (31 - i) % count, x=i, y=0, side=32, caption=f"pose {i}") for i in range(32)
     ]
-    graph, decl = compile_sheet(dict(DATA, crops=crops, resolution=512, steps=480, rank=4))
+    graph, decl = compile_sheet(dict(DATA, crops=crops, resolution=resolution, steps=480, rank=4))
     info = specs(graph)
     validate(graph, decl, info, set(info))
     assert len(graph) == 203 + count
+    assert graph["10"]["inputs"] == dict(width=512, height=512, batch_size=1)
     for i, crop in enumerate(crops):
         n = 100 + 10 * i
         role = "sheet" if crop["source"] == 1 else f"sheet{crop['source']}"
         loader = graph[graph[str(n)]["inputs"]["image"][0]]
         assert loader["inputs"]["image"] == "$" + role
         assert graph[str(n + 3)]["inputs"]["text"] == crop["caption"]
-        assert graph[str(n + 1)]["inputs"]["width"] == 512
+        original = graph[str(n)]["inputs"]
+        assert (original["x"], original["y"], original["width"], original["height"]) == (
+            crop["x"],
+            crop["y"],
+            crop["side"],
+            crop["side"],
+        )
+        resize = graph[str(n + 1)]["inputs"]
+        assert resize["image"] == [str(n), 0]
+        assert resize["width"] == resize["height"] == resolution
         if i:
             assert graph[str(n + 4)]["inputs"]["samples2"] == [str(n + 2), 0]
             assert graph[str(n + 5)]["inputs"]["conditioning_2"] == [str(n + 3), 0]
-    graph["411"]["inputs"]["height"] = 256
+    graph["411"]["inputs"]["height"] = 512 if resolution == 256 else 256
     with pytest.raises(ValueError, match="bounded"):
         validate(graph, decl, info, set(info))
 
@@ -148,11 +171,13 @@ def test_large_graph_exception_is_training_only():
         validate(graph, decl, info, set(info))
 
 
-@pytest.mark.parametrize("multiple", [1, 2, 32])
+@pytest.mark.parametrize(
+    "multiple,resolution", [(1, 256), (2, 256), (32, 512), (32, 768), (32, 1024)]
+)
 @pytest.mark.parametrize("width", [223, 224])
-async def test_mcp_training(tmp_path, width, multiple, monkeypatch):
+async def test_mcp_training(tmp_path, width, multiple, resolution, monkeypatch):
     large = multiple == 32
-    steps, rank, resolution = (480, 4, 512) if large else (96, 2, 256)
+    steps, rank = (480, 4) if large else (96, 2)
     info = specs(compile_sheet(DATA)[0])
     settings = Settings(
         model_root=tmp_path / "models",
@@ -281,7 +306,9 @@ async def test_mcp_training(tmp_path, width, multiple, monkeypatch):
             assert graph["110"]["inputs"]["image"] == ["3", 0]
             assert {k: v["input_id"] for k, v in job["managed_inputs"].items()} == params
         assert graph["7"]["inputs"]["steps"] == steps
-        assert graph["101"]["inputs"]["width"] == resolution
+        for node in graph.values():
+            if node["class_type"] == "ImageScale":
+                assert node["inputs"]["width"] == node["inputs"]["height"] == resolution
         assert graph["10"]["inputs"]["width"] == 512
         if large:
             await controller.close()
@@ -319,8 +346,17 @@ async def test_mcp_training(tmp_path, width, multiple, monkeypatch):
         assert expected.items() <= row.items()
         assert (await invoke("jobs.status", job_id=jid))["archived"]
         assert not row["registered"] and row["sha256"] == result["lora"]["sha256"]
+        archived = settings.output_dir / jid / "metadata.json"
+        if resolution == 1024:
+            record = json.loads(archived.read_text())
+            for mismatch in (768, 1024.0):
+                record["lora"]["resolution"] = mismatch
+                archived.write_text(json.dumps(record))
+                assert not (await invoke("loras.list"))["loras"]
+            del record["lora"]["resolution"]
+            archived.write_text(json.dumps(record))
+            assert (await invoke("loras.list"))["loras"][0]["resolution"] == resolution
         if multiple == 1:
-            archived = settings.output_dir / jid / "metadata.json"
             data = json.loads(archived.read_text())
             data.pop("lora")
             archived.write_text(json.dumps(data))
@@ -370,7 +406,9 @@ async def test_mcp_training(tmp_path, width, multiple, monkeypatch):
         assert again["status"] == "already_registered" and again["ready"]
         assert target.read_bytes() == source.read_bytes() == weights
         assert source.stat().st_mode & 0o777 == 0o600
-        assert (await invoke("loras.list"))["loras"][0]["model_name"] == name
+        (published,) = (await invoke("loras.list"))["loras"]
+        assert published["model_name"] == name
+        assert published["resolution"] == resolution
         model = await invoke("models.get", model_id="lora:" + name)
         assert model in (await invoke("models.list", kind="lora"))["models"]
         built = await invoke(
@@ -401,7 +439,11 @@ def test_caption_limits(caption):
 
 
 def test_training_node_policy_and_installed_bounds():
-    g, d = compile_sheet(dict(DATA, steps=480, rank=4, resolution=512))
+    g, d = compile_sheet(dict(DATA, steps=480, rank=4, resolution=1024))
+    info = specs(g)
+    info["ImageScale"]["input"]["required"]["width"] = ["INT", {"max": 768}]
+    with pytest.raises(ValueError, match="installed node range"):
+        validate(g, d, info, set(info))
     info = specs(g)
     info["TrainLoraNode"]["input"]["required"]["steps"] = ["INT", {"max": 256}]
     with pytest.raises(ValueError, match="installed node range"):

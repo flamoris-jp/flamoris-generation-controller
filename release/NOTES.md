@@ -1,6 +1,6 @@
-# Generation Controller 2.6.0
+# Generation Controller 2.7.0
 
-LoRA training supports up to 32 source images and 32 captioned crops in total,
-256 or 512 px training and up to 480 steps. Existing definitions, defaults,
-rank 1–4 and paired previews are preserved. Receipts report the effective
-training settings. Check device capacity in stages before long runs.
+The opt-in LoRA sheet profile accepts integer training sizes of 256 (default),
+512, 768 and 1024 px. Source coordinates, paired 512 px previews and existing
+limits are unchanged. Archived receipts that specify a resolution must match
+the immutable definition. Check device capacity before longer runs.

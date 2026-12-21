@@ -53,7 +53,7 @@ class Sheet(Strict):
     crops: list[Crop] = Field(min_length=1, max_length=MAX_CROPS)
     preview: str = Field(min_length=1, max_length=512)
     seed: int = Field(default=42, ge=0, le=2**32 - 1)
-    resolution: Literal[256, 512] = 256
+    resolution: Literal[256, 512, 768, 1024] = 256
     steps: int = Field(default=96, ge=1, le=480)
     rank: int = Field(default=2, ge=1, le=4)
 
@@ -61,7 +61,7 @@ class Sheet(Strict):
     @classmethod
     def integer_size(cls, value):
         if type(value) is not int:
-            raise ValueError("Training resolution must be the integer 256 or 512")
+            raise ValueError("Training resolution must be an integer (256, 512, 768 or 1024)")
         return value
 
 

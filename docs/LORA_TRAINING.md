@@ -52,7 +52,7 @@ Definitions include captions and are shared. Do not put secrets in them.
 Supply a total of 1–32 square crops in source pixels, each side 32–2048, inside the image.
 Use plain captions and preview text up to 512 characters without slash, backslash,
 colon or leading dollar. The example shows defaults for seed (unsigned 32-bit),
-rank (1–4), steps (1–480) and resolution (256 or 512). Training uses AdamW, learning rate 0.0001,
+rank (1–4), steps (1–480) and resolution (256 by default). Training uses AdamW, learning rate 0.0001,
 batch 1, checkpointing and offloading. Each run starts from the checkpoint.
 
 Call workflows.build with template set to the returned id and parameters
@@ -71,9 +71,7 @@ and retry retrieval only. Preview assets remain accessible through assets.list/g
 
 ## Extended profile in 2.6.0
 
-Set graph.resolution to 512 to resize every selected crop to 512 × 512 for
-training. Preview size stays 512 × 512 for either choice. No source, crop,
-caption or step is dropped to fit a limit. A source can have many crops.
+No source, crop, caption or step is dropped to fit a limit. A source can have many crops.
 The crop array controls both the latent batch order and the caption order.
 
 For example, given 32 authorized managed image IDs in source order and
@@ -112,21 +110,42 @@ Storage quotas, installed widget ranges and operator policy can be tighter.
 The 300-second managed staging deadline covers input preparation and submission,
 not GPU execution. Poll the original job until terminal.
 
+## Training resolution
+
+Controller 2.7.0 accepts integer `graph.resolution` values 256 (default),
+512, 768 and 1024. Crop coordinates and side lengths refer to the source
+image. Every crop is resized to the chosen square size before VAE encoding.
+Both previews remain 512 × 512. Ordinary image generation has independent
+dimensions. Upsampling a small crop cannot recover missing detail.
+
+For a short comparison, reuse the example registration and managed inputs.
+Create and check one definition at a time. Change only the training size
+between runs. Each run starts from the same base checkpoint.
+
+```python
+size = 768
+trial = {
+    **registration,
+    "name": f"Portrait check {size}",
+    "graph": {**registration["graph"], "resolution": size, "steps": 4},
+}
+```
+
 ### Staged acceptance on a 16 GiB GPU
 
-Keep a private record of the effective parameters, input bytes, elapsed time
-from submission to terminal status, sampling interval and peak observed VRAM.
-Start with two sources at 512 and a few steps. Then use 32 sources at 512,
-rank 4 and a few steps. Check both previews, the verified receipt and memory
-headroom before running 480 steps with that same dataset. Confirm registration
-and a separate inference using the published model. On OOM, record the failed
-stage and last successful bounds, verify the job is terminal and the slot is
-idle, then test a small job. Stop if status or headroom is uncertain.
-Passing schema or synthetic tests does not establish device capacity.
+Start with a small set at 512, then 768, then 1024, four steps each.
+Check every ImageScale, both preview dimensions, the verified weight digest
+and `jobs.result.lora.resolution`. Record elapsed time, sampling interval,
+peak observed VRAM and the return to idle privately. Confirm admission with
+the next short job. Repeat with all intended inputs only with memory headroom.
+Stop on OOM or uncertain status. Retain evidence and reconcile the original
+job before any new submission. Never retry or downscale automatically.
+Keep longer training, visual evaluation and shared registration separate.
 
-The 28 MCP tools keep the same wire schemas and annotations. Refresh the
-Generation entry in the Hub catalog to expose the updated registration and
-build descriptions. No new tool, permission or Hub executable is required.
+Generation MCP 2.8.0 embeds Controller 2.7.0. Drain pending work before
+upgrading the facade. Verify health, then refresh the Generation catalog
+entry in Hub for the changed `comfy.register` description. The 29 tool
+schemas, grants and Hub executable stay unchanged from MCP 2.7.0.
 
 ## Opt-in registration (2.5.0)
 
