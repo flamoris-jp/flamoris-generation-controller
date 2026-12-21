@@ -1,3 +1,10 @@
+# LoRA training resolution, 2.7.0
+
+[Generation MCP #122](https://github.com/flamoris-jp/flamoris-generation-mcp/issues/122)
+extends the bounded profile to 768 and 1024 px. See the
+[comparison procedure](docs/LORA_TRAINING.md#training-resolution).
+Device capacity and image quality require separate evaluation.
+
 # LoRA training limits, 2.6.0
 
 [Generation MCP #117](https://github.com/flamoris-jp/flamoris-generation-mcp/issues/117)

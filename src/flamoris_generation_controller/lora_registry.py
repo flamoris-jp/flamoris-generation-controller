@@ -128,8 +128,14 @@ class Registry:
                 rank=params["rank"],
                 **self.recovered[job_id].model_dump(),
             )
+        summary = training_summary(graph)
+        # Older receipts may omit resolution. A recorded value must match the definition.
         if (
             r["output"] != expected
+            or (
+                "resolution" in r
+                and (type(r["resolution"]) is not int or r["resolution"] != summary["resolution"])
+            )
             or r["steps"] != params["steps"]
             or r["rank"] != params["rank"]
             or type(r["bytes"]) is not int
@@ -142,7 +148,7 @@ class Registry:
         return {
             "job_id": job_id,
             "checkpoint": graph["1"]["inputs"]["ckpt_name"],
-            **training_summary(graph),
+            **summary,
             **{k: r[k] for k in ("bytes", "sha256", "pairs")},
         }
 
