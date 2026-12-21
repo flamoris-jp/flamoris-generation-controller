@@ -1,3 +1,7 @@
+# LoRA continuation, 2.8.0
+
+Signed callers with registration permission can explicitly publish a parent alias and continue the same checkpoint and rank. See [procedure](docs/LORA_TRAINING.md#continuing-from-registered-weights). Synthetic coverage and installed-node acceptance are separate.
+
 # LoRA training resolution, 2.7.0
 
 [Generation MCP #122](https://github.com/flamoris-jp/flamoris-generation-mcp/issues/122)

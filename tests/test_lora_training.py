@@ -198,6 +198,8 @@ async def test_mcp_training(tmp_path, width, multiple, resolution, monkeypatch):
     choices = []
     info["LoraLoader"] = {"input": {"required": {"lora_name": [choices]}}}
 
+    saved_steps = steps
+
     def handle(request):
         path = request.url.path
         if path.startswith("/object_info/"):
@@ -222,7 +224,9 @@ async def test_mcp_training(tmp_path, width, multiple, resolution, monkeypatch):
         if path == "/view":
             if request.url.params["filename"].endswith(".png"):
                 return httpx.Response(200, content=raw)
-            assert request.url.params["filename"] == f"adapter_{steps}_steps_00001_.safetensors"
+            assert (
+                request.url.params["filename"] == f"adapter_{saved_steps}_steps_00001_.safetensors"
+            )
             header = json.dumps(
                 {
                     "a.lora_down.weight": dict(
@@ -421,11 +425,99 @@ async def test_mcp_training(tmp_path, width, multiple, resolution, monkeypatch):
             ),
         )
         assert built["workflow_id"] and len(posts) == 1
+        if resolution == 1024:
+            alias = published["continuation_name"]
+            assert alias == again["continuation_name"]
+            assert int(alias.split("_steps_")[0].split("_")[-1]) == steps
+            child = dict(data, existing_lora=alias, steps=120)
+            child_args = dict(name="Continue", graph=child, declaration=PROFILE)
+            with pytest.raises(ControllerError, match="not_available"):
+                await invoke("comfy.register", **child_args)
+            selector = ["[None]"]
+            info["TrainLoraNode"]["input"]["required"]["existing_lora"] = [
+                "COMBO",
+                {"options": selector},
+            ]
+            publish_parent = dict(args, model_name=alias)
+            assert not (await invoke("loras.register", **publish_parent))["ready"]
+            with pytest.raises(ValueError, match="not installed"):
+                await invoke("comfy.register", **child_args)
+            selector.append(alias)
+            assert (await invoke("loras.register", **publish_parent))["ready"]
+            assert (await invoke("loras.register", **publish_parent))[
+                "status"
+            ] == "already_registered"
+            assert (await invoke("loras.list"))["loras"][0]["model_name"] == name
+            assert (models / alias).read_bytes() == target.read_bytes() == weights
+            for override in [dict(rank=2), dict(checkpoint="other.safetensors")]:
+                with pytest.raises(ControllerError, match="parent_mismatch"):
+                    await invoke("comfy.register", **{**child_args, "graph": child | override})
+            with pytest.raises(ControllerError, match="not_available"):
+                forged = alias.replace("_480_steps_", "_481_steps_")
+                await invoke(
+                    "comfy.register", **dict(child_args, graph=dict(child, existing_lora=forged))
+                )
+            child_reg = await invoke("comfy.register", **child_args)
+            built = await invoke("workflows.build", template=child_reg["id"], parameters=params)
+            assert built["prompt"]["7"]["inputs"]["existing_lora"] == alias
+            nxt = dict(workflow_id=built["workflow_id"])
+            await invoke("workflows.save", **nxt)
+            await controller.close()
+            controller = GenerationController(settings, transport=httpx.MockTransport(handle))
+            for other in [
+                CallerContext.internal(),
+                CallerContext.external(),
+                CallerContext.external(ExternalProvenance(issuer="test", subject="other")),
+            ]:
+                with pytest.raises(ControllerError, match="forbidden"):
+                    await controller.invoke("jobs.submit", nxt, context=other)
+            other = ExternalProvenance(issuer="test", subject="not-owner")
+            settings.lora_grants.append(LoraGrant(**other.model_dump(), allow_register=True))
+            with pytest.raises(ControllerError, match="not_available"):
+                await controller.invoke("jobs.submit", nxt, context=CallerContext.external(other))
+            grant.allow_register = False
+            with pytest.raises(ControllerError, match="forbidden"):
+                await invoke("jobs.submit", **nxt)
+            grant.allow_register = True
+            (models / alias).write_bytes(weights[:-1] + b"x")
+            with pytest.raises(ControllerError, match="verification"):
+                await invoke("jobs.submit", **nxt)
+            assert len(posts) == 1 and not (await invoke("system.health"))["busy"]
+            (models / alias).write_bytes(weights)
+            saved_steps = steps + child["steps"]
+            child_job = await invoke("jobs.submit", **nxt)
+            cid = child_job["job_id"]
+            assert len(posts) == 2 and cid != jid
+            assert posts[-1]["7"]["inputs"]["steps"] == 120
+            assert posts[-1]["7"]["inputs"]["existing_lora"] == alias
+            assert posts[-1]["8"]["inputs"]["prefix"] == f"flamoris-lora/{cid}/adapter"
+            assert (await invoke("jobs.status", job_id=cid))["status"] == "completed"
+            trained = (await invoke("jobs.result", job_id=cid))["lora"]
+            assert trained["parent_job_id"] == jid and trained["existing_lora"] == alias
+            assert trained["steps"] == 120 and trained["total_steps"] == 600
+            path = settings.comfyui_output_root / trained["output"]
+            path.parent.mkdir(parents=True)
+            path.write_bytes(weights)
+            new = await invoke(
+                "loras.register",
+                job_id=cid,
+                model_name="child.safetensors",
+                sha256=trained["sha256"],
+            )
+            assert "_600_steps_" in new["continuation_name"]
+            assert target.read_bytes() == source.read_bytes() == weights
+            assert len((await invoke("loras.list"))["loras"]) == 2
+            child_archive = settings.output_dir / cid / "metadata.json"
+            bad_record = json.loads(child_archive.read_text())
+            bad_record["lora"]["total_steps"] = 120
+            child_archive.write_text(json.dumps(bad_record))
+            assert [r["job_id"] for r in (await invoke("loras.list"))["loras"]] == [jid]
         target.write_bytes(b"existing")
         with pytest.raises(ControllerError, match="conflict"):
             await invoke("loras.register", **args)
         assert target.read_bytes() == b"existing"
-        assert not (await invoke("loras.list"))["loras"][0]["registered"]
+        rows = (await invoke("loras.list"))["loras"]
+        assert not next(item for item in rows if item["job_id"] == jid)["registered"]
     finally:
         await controller.close()
 
@@ -448,3 +540,30 @@ def test_training_node_policy_and_installed_bounds():
     info["TrainLoraNode"]["input"]["required"]["steps"] = ["INT", {"max": 256}]
     with pytest.raises(ValueError, match="installed node range"):
         validate(g, d, info, set(info))
+
+
+@pytest.mark.parametrize("value", [None, "", "other.safetensors", "../path", 1, False])
+def test_parent_is_not_an_arbitrary_model(value):
+    with pytest.raises(ValueError):
+        compile_sheet(dict(DATA, existing_lora=value))
+    graph, decl = compile_sheet(DATA)
+    graph["7"]["inputs"]["existing_lora"] = value
+    info = specs(compile_sheet(DATA)[0])
+    with pytest.raises(ValueError, match="bounded"):
+        validate(graph, decl, info, set(info))
+
+
+def test_continuation_keeps_checkpoint_fixed_and_does_not_change_base_recipe():
+    from flamoris_generation_controller.lora_training import continuation_name, training_summary
+
+    graph, decl = compile_sheet(DATA)
+    assert graph["7"]["inputs"]["existing_lora"] == "[None]"
+    assert "total_steps" not in training_summary(graph)
+    alias = continuation_name(dict(job_id="a" * 32, steps=120, total_steps=600, sha256="b" * 64))
+    graph, decl = compile_sheet(dict(DATA, existing_lora=alias, steps=4))
+    assert training_summary(graph)["total_steps"] == 604
+    info = specs(graph)
+    validate(graph, decl, info, set(info))
+    decl["parameters"]["checkpoint"]["enum"].append("other.safetensors")
+    with pytest.raises(ValueError, match="bounded"):
+        validate(graph, decl, info, set(info))
