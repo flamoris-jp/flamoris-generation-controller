@@ -11,7 +11,16 @@ from uuid import uuid4
 
 from .contracts import ControllerError, TrainedRegister
 from .durable import Records
-from .lora_training import is_training, training_summary, verify_header, weight_prefix
+from .lora_training import (
+    PARENT_PATTERN,
+    continuation_name,
+    is_training,
+    lineage,
+    saved_steps,
+    training_summary,
+    verify_header,
+    weight_prefix,
+)
 from .provenance import archived_provenance
 
 
@@ -89,9 +98,9 @@ def publish(fd, name, source, receipt):
 
 
 class Registry:
-    def __init__(self, controller, actor, operation):
-        self.controller = controller
-        self.settings = controller.settings
+    def __init__(self, workflows, actor, operation):
+        self.workflows = workflows
+        self.settings = workflows.catalog.settings
         grants = [
             g
             for g in self.settings.lora_grants
@@ -116,11 +125,11 @@ class Registry:
         r = data.get("lora")
         if not isinstance(r, dict) and job_id not in self.recovered:
             return None
-        graph = self.controller.workflows.definitions.get(data["definition_id"])[1]
+        graph = self.workflows.definitions.get(data["definition_id"])[1]
         if not is_training(graph):
             return None
         params = graph["7"]["inputs"]
-        expected = weight_prefix(job_id) + f"_{params['steps']}_steps_00001_.safetensors"
+        expected = weight_prefix(job_id) + f"_{saved_steps(params)}_steps_00001_.safetensors"
         if "lora" not in data:
             r = dict(
                 output=expected,
@@ -136,6 +145,7 @@ class Registry:
                 "resolution" in r
                 and (type(r["resolution"]) is not int or r["resolution"] != summary["resolution"])
             )
+            or any(r.get(k) != v for k, v in lineage(params).items())
             or r["steps"] != params["steps"]
             or r["rank"] != params["rank"]
             or type(r["bytes"]) is not int
@@ -145,12 +155,36 @@ class Registry:
             or not re.fullmatch("[a-f0-9]{64}", r["sha256"])
         ):
             raise ValueError("Invalid training receipt")
+        # Historical raw declarations could bind a different installed checkpoint.
+        bindings = data.get("parameters", {})
+        if not isinstance(bindings, dict):
+            raise ValueError("Invalid archived training parameters")
+        checkpoint = bindings.get("checkpoint", graph["1"]["inputs"]["ckpt_name"])
+        if not isinstance(checkpoint, str):
+            raise ValueError("Invalid archived checkpoint")
         return {
             "job_id": job_id,
-            "checkpoint": graph["1"]["inputs"]["ckpt_name"],
+            "checkpoint": checkpoint,
             **summary,
             **{k: r[k] for k in ("bytes", "sha256", "pairs")},
         }
+
+    def verify_parent(self, graph):
+        params = graph["7"]["inputs"]
+        parent = lineage(params)
+        jid = parent["parent_job_id"]
+        name = parent["existing_lora"]
+        row = self.training(jid)
+        if not row or continuation_name(row) != name:
+            raise ControllerError("lora_not_available")
+        if row["checkpoint"] != graph["1"]["inputs"]["ckpt_name"] or row["rank"] != params["rank"]:
+            raise ControllerError("lora_parent_mismatch")
+        saved = self.records.read(jid + "-parent.json")
+        if saved != dict(job_id=jid, model_name=name, sha256=row["sha256"]):
+            raise ControllerError("lora_not_available")
+        self.workflows.catalog.require("lora", name)
+        with directory(self.settings.roots("lora")[0]) as fd:
+            verify(fd, name, row)
 
     def page(self, after=None):
         with directory(self.settings.output_dir) as fd:
@@ -180,7 +214,14 @@ class Registry:
                             name = saved.model_name
                         except (OSError, ValueError, IndexError):
                             pass
-                rows.append({**row, "registered": bool(name), "model_name": name})
+                rows.append(
+                    {
+                        **row,
+                        "registered": bool(name),
+                        "model_name": name,
+                        "continuation_name": continuation_name(row),
+                    }
+                )
             except (OSError, ValueError, TypeError, KeyError):
                 continue
         return {"loras": rows, "next_cursor": ids[15] if len(ids) > 16 else None}
@@ -189,13 +230,16 @@ class Registry:
         row = self.training(job_id)
         if not row:
             raise ControllerError("lora_not_available")
+        alias = continuation_name(row)
+        if re.fullmatch(PARENT_PATTERN, model_name) and model_name != alias:
+            raise ControllerError("lora_parent_mismatch")
         if sha256 != row["sha256"]:
             raise ControllerError("lora_verification_failed")
         roots = self.settings.roots("lora")
         if not roots or not self.settings.comfyui_output_root:
             raise ControllerError("lora_mount_required")
         source = self.settings.comfyui_output_root / (
-            weight_prefix(job_id) + f"_{row['steps']}_steps_00001_.safetensors"
+            weight_prefix(job_id) + f"_{saved_steps(row)}_steps_00001_.safetensors"
         )
         for other in roots[1:]:
             with directory(other) as fd:
@@ -210,18 +254,22 @@ class Registry:
                 os.fsync(fd)
                 verify(fd, model_name, row)
                 self.records.write(
-                    job_id + ".json", dict(job_id=job_id, model_name=model_name, sha256=sha256)
+                    job_id + ("-parent.json" if model_name == alias else ".json"),
+                    dict(job_id=job_id, model_name=model_name, sha256=sha256),
                 )
-                self.controller.catalog.require("lora", model_name)
+                self.workflows.catalog.require("lora", model_name)
             except (ValueError, OSError) as exc:
                 raise ControllerError("lora_reconcile_required") from exc
-        return {**row, "status": status, "model_name": model_name, "model_id": "lora:" + model_name}
+        return {
+            **row,
+            "status": status,
+            "model_name": model_name,
+            "model_id": "lora:" + model_name,
+            "continuation_name": alias,
+        }
 
-    async def run(self, **args):
-        register = "job_id" in args
-        work = asyncio.create_task(
-            asyncio.to_thread(self.register if register else self.page, **args)
-        )
+    async def disk(self, action, **args):
+        work = asyncio.create_task(asyncio.to_thread(action, **args))
         try:
             result = await asyncio.shield(work)
         except asyncio.CancelledError:
@@ -232,13 +280,35 @@ class Registry:
             raise ControllerError("lora_permission_denied") from exc
         except (OSError, KeyError, ValueError, TypeError) as exc:
             raise ControllerError("lora_verification_failed") from exc
-        if not register:
-            return result
+        return result
+
+    async def run(self, client, **args):
+        if "job_id" not in args:
+            return await self.disk(self.page, **args)
+        result = await self.disk(self.register, **args)
         try:
-            specs = await self.controller.client.object_info({"1": {"class_type": "LoraLoader"}})
-            spec = specs["LoraLoader"]["input"]["required"]["lora_name"]
+            parent = result["model_name"] == result["continuation_name"]
+            kind, key = (
+                ("TrainLoraNode", "existing_lora") if parent else ("LoraLoader", "lora_name")
+            )
+            specs = await client.object_info({"1": {"class_type": kind}})
+            fields = specs[kind]["input"]
+            spec = {**fields.get("optional", {}), **fields.get("required", {})}[key]
             choices = spec[1]["options"] if spec[0] == "COMBO" else spec[0]
             ready = isinstance(choices, list) and result["model_name"] in choices
         except (KeyError, IndexError, TypeError, ValueError, OSError, TimeoutError):
             ready = False
         return {**result, "ready": ready, "error": None if ready else "lora_reflection_failed"}
+
+
+async def check_parent(workflows, actor, graph):
+    # Also called for raw declarations and persisted recipes. A shared recipe ID
+    # must never stand in for a grant or for the submitter's parent receipt.
+    node = graph.get("7")
+    if not isinstance(node, dict) or node.get("class_type") != "TrainLoraNode":
+        return
+    params = node.get("inputs")
+    if not isinstance(params, dict) or params.get("existing_lora", "[None]") == "[None]":
+        return
+    registry = Registry(workflows, actor, "loras.register")
+    await registry.disk(registry.verify_parent, graph=graph)

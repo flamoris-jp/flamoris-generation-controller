@@ -53,7 +53,7 @@ Supply a total of 1–32 square crops in source pixels, each side 32–2048, ins
 Use plain captions and preview text up to 512 characters without slash, backslash,
 colon or leading dollar. The example shows defaults for seed (unsigned 32-bit),
 rank (1–4), steps (1–480) and resolution (256 by default). Training uses AdamW, learning rate 0.0001,
-batch 1, checkpointing and offloading. Each run starts from the checkpoint.
+batch 1, checkpointing and offloading. By default each run starts from the checkpoint.
 
 Call workflows.build with template set to the returned id and parameters
 `{"sheet":"<first managed input ID>","sheet2":"<second managed input ID>"}`. Check the graph, then call jobs.submit once with
@@ -63,11 +63,68 @@ An uncertain submission must be reconciled, never automatically resubmitted.
 After completion jobs.result materializes two 512 px previews in order (base then
 adapted, same seed) and returns lora.output relative to ComfyUI output,
 bytes, sha256, pairs, sources, crops, resolution, rank, steps and seed. The first save is expected under
-`flamoris-lora/<job_id>/adapter_<steps>_steps_00001_.safetensors`.
+`flamoris-lora/<job_id>/adapter_<total_steps>_steps_00001_.safetensors`.
 Receipt verification streams at most 256 MiB, checks BF16 layout and paired ranks,
 and does not load tensors or measure training quality. A missing or incompatible
 weight file can fail result retrieval after execution. Inspect the existing output
 and retry retrieval only. Preview assets remain accessible through assets.list/get.
+
+## Continuing from registered weights
+
+Controller 2.8.0 and Generation MCP 2.9.0 support an optional
+`graph.existing_lora` in `lora-sheet-v1`. Omit it to keep the previous
+fresh start. Continuation initializes adapters from weights, with a new
+optimizer. It does not restore optimizer state or a training data cursor.
+
+1. Use the same signed identity with an explicit registration grant.
+   Find the parent in `loras.list` and verify the full digest, checkpoint
+   and rank against the intended training receipt.
+2. Call `loras.register` with that job ID, SHA-256 and the returned
+   `continuation_name` as `model_name`. This explicitly publishes a
+   separate shared copy from the original archived output, using the
+   usual verified, no-overwrite operation. Allow space for another
+   weight file. The original catalog name and its registration stay
+   intact. The list's `registered` and `model_name` describe the regular
+   registration. For the continuation copy check the registration
+   response's `ready`, which checks TrainLoraNode's selector.
+3. Use that exact alias, the same checkpoint and rank, and **additional**
+   steps (1–480). For example, using a synthetic receipt row and the
+   previous registration example, prepare the following requests in order.
+
+```python
+alias = row["continuation_name"]
+publish = dict(job_id=row["job_id"], sha256=row["sha256"], model_name=alias)
+# Only after loras.register(**publish) returns ready:
+child = {
+    **registration,
+    "name": "Portrait continuation",
+    "graph": {
+        **registration["graph"],
+        "checkpoint": row["checkpoint"],
+        "rank": row["rank"],
+        "existing_lora": alias,
+        "steps": 4,
+    },
+}
+```
+
+4. Register, build with current input IDs, and submit once. The alias is
+   immutable within the definition. Registration and submission each
+   recheck the caller's grant, parent receipt, model selector, checkpoint,
+   rank, layout and full file digest. Anonymous and internal requests
+   cannot continue training. Never fall back to training from scratch.
+5. Verify `jobs.result.lora`. For a parent with 480 steps and 4 new steps,
+   `steps` is 4 and `total_steps` is 484. Check `parent_job_id`,
+   `existing_lora`, the output name and digest. The two previews are still
+   the base and the new adapter. Publish the child explicitly under a new
+   regular name only after evaluation.
+
+TrainLoraNode reads prior steps from the filename before `_steps_` and
+returns a cumulative step count to SaveLoRA. The generated name encodes
+the receipt ID, prior total and a digest prefix. A matching filename alone
+never authorizes training. Confirm this behavior on the installed nodes
+with a short trial. If the selector or output name differs, stop and
+inspect the existing job without resubmitting.
 
 ## Extended profile in 2.6.0
 
@@ -180,7 +237,7 @@ and Controller may write it. Do not grant model directory write access to client
    digest. Call loras.register with job_id, sha256 and model_name (for example
    sample_v1.safetensors, 1–96 ASCII alphanumerics, underscores or hyphens
    before the extension, starting with an alphanumeric). No path inputs.
-5. Check status registered or already_registered and ready. The latest name
+5. Check status registered or already_registered and ready. The latest regular name
    per job is recorded and rechecked on listing. Other aliases remain on disk.
    A lora_reflection_failed result means publication succeeded but the provider
    did not confirm its selector. Check mounts and LoraLoader before retrying

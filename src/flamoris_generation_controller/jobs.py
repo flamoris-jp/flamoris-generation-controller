@@ -276,6 +276,11 @@ class JobStore:
                 raise ValueError("Job session is full; retrieve results before restarting")
             job_id = uuid4().hex
             request = self._validated_request(workflow_id)
+            if isinstance(request.payload, DeclaredRecipe):
+                from .lora_registry import check_parent
+
+                graph = self.workflows.definitions.get(request.payload.definition_id)[1]
+                await check_parent(self.workflows, provenance, graph)
             job = Job(
                 job_id,
                 workflow_id,

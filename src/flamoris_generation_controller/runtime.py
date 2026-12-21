@@ -380,17 +380,19 @@ class GenerationController:
         elif operation in EXTERNAL_ONLY:
             from .lora_registry import Registry
 
-            registry = Registry(self, context.provenance, operation)
+            registry = Registry(self.workflows, context.provenance, operation)
             async with self._lora_lock:
-                result = await registry.run(**args)
+                result = await registry.run(self.client, **args)
         elif operation == "models.list":
             result = {"models": self.catalog.list(args["kind"])}
         elif operation == "comfy.register" and args["declaration"] is not None:
+            from .lora_registry import check_parent
             from .lora_training import PROFILE, compile_sheet
 
             if args["declaration"] == PROFILE:
                 graph, declaration = compile_sheet(args["graph"])
                 args = {**args, "graph": graph, "declaration": declaration}
+            await check_parent(self.workflows, context.provenance, args["graph"])
             specs = await self.client.object_info(args["graph"])
             result = self.workflows.definitions.register(**args, node_specs=specs)
         elif (

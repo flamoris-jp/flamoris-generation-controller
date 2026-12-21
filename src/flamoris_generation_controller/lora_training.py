@@ -16,6 +16,33 @@ TRAINING = {"TrainLoraNode", "SaveLoRA"}
 
 MAX_SOURCES = 32
 MAX_CROPS = 32
+# TrainLoraNode parses the prior step count from the filename before loading.
+# Bind the immutable selector to a receipt. Registry verifies the full digest.
+PARENT_PATTERN = r"^ft_([0-9a-f]{32})_([1-9][0-9]{0,8})_steps_[0-9a-f]{32}\.safetensors$"
+
+
+def continuation_name(row):
+    total = row.get("total_steps", row["steps"])
+    return f"ft_{row['job_id']}_{total}_steps_{row['sha256'][:32]}.safetensors"
+
+
+def lineage(params):
+    name = params.get("existing_lora", "[None]")
+    if name == "[None]":
+        return {}
+    match = re.fullmatch(PARENT_PATTERN, name)
+    if not match:
+        raise ValueError("Expected a registered continuation_name")
+    total = int(match[2]) + params["steps"]
+    if total > 999_999_999:
+        raise ValueError("Cumulative training steps exceed supported range")
+    return {"parent_job_id": match[1], "existing_lora": name, "total_steps": total}
+
+
+def saved_steps(training):
+    return lineage(training).get("total_steps", training["steps"])
+
+
 # Checkpoint, train/save/apply and ten preview nodes, one loader per source,
 # four operations per crop, then two joins per additional crop.
 MAX_NODES = 13 + MAX_SOURCES + 4 * MAX_CROPS + 2 * (MAX_CROPS - 1)
@@ -37,6 +64,7 @@ def training_summary(graph):
         "crops": sum(node["class_type"] == "ImageCrop" for node in graph.values()),
         "resolution": graph["101"]["inputs"]["width"],
         **{key: params[key] for key in ("rank", "steps", "seed")},
+        **lineage(params),
     }
 
 
@@ -49,6 +77,7 @@ class Crop(Strict):
 
 
 class Sheet(Strict):
+    existing_lora: str = "[None]"
     checkpoint: str = Field(min_length=1, max_length=256)
     crops: list[Crop] = Field(min_length=1, max_length=MAX_CROPS)
     preview: str = Field(min_length=1, max_length=512)
@@ -68,6 +97,7 @@ class Sheet(Strict):
 def compile_sheet(data):
     s = Sheet.model_validate(data)
     model_name(s.checkpoint)
+    lineage({"existing_lora": s.existing_lora, "steps": s.steps})
     graph = {}
 
     def add(n, kind, **inputs):
@@ -137,7 +167,7 @@ def compile_sheet(data):
         gradient_checkpointing=True,
         checkpoint_depth=2,
         offloading=True,
-        existing_lora="[None]",
+        existing_lora=s.existing_lora,
         bucket_mode=False,
         bypass_mode=True,
     )
@@ -215,6 +245,7 @@ def check_graph(graph, decl):
         expected, schema = compile_sheet(
             dict(
                 checkpoint=inputs(1)["ckpt_name"],
+                existing_lora=inputs(7)["existing_lora"],
                 crops=crops,
                 preview=inputs(12)["text"],
                 resolution=inputs(101)["width"],
@@ -226,6 +257,10 @@ def check_graph(graph, decl):
             decl.version == 1
             and decl.output.node == "18"
             and set(decl.parameters) == set(parameters)
+            and (
+                inputs(7)["existing_lora"] == "[None]"
+                or decl.parameters["checkpoint"].enum == [inputs(1)["ckpt_name"]]
+            )
             and all(
                 spec.role == parameters[name]["role"]
                 and spec.model_kind == parameters[name].get("model_kind")
@@ -302,7 +337,7 @@ async def receipt(client, job_id, training):
     from contextlib import aclosing
 
     folder, stem = weight_prefix(job_id).rsplit("/", 1)
-    filename = f"{stem}_{training['steps']}_steps_00001_.safetensors"
+    filename = f"{stem}_{saved_steps(training)}_steps_00001_.safetensors"
     item = dict(type="output", subfolder=folder, filename=filename)
     digest = hashlib.sha256()
     header = bytearray()

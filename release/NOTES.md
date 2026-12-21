@@ -1,6 +1,7 @@
-# Generation Controller 2.7.0
+# Generation Controller 2.8.0
 
-The opt-in LoRA sheet profile accepts integer training sizes of 256 (default),
-512, 768 and 1024 px. Source coordinates, paired 512 px previews and existing
-limits are unchanged. Archived receipts that specify a resolution must match
-the immutable definition. Check device capacity before longer runs.
+Continue LoRA training from an authorized archived receipt with an
+explicitly registered training alias. The original model remains available.
+Additional steps and cumulative output steps are recorded separately.
+Retain existing settings and check the installed node contract using
+docs/LORA_TRAINING.md before longer runs.
