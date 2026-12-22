@@ -81,3 +81,32 @@ Ordinary tests use synthetic images and fake ComfyUI HTTP. Actual installed-mode
 4. Studioでは登録したComfyWorkFlowを選び、「元画像」「キャラクター」「画風」「ポーズ・構図」の必要な画像を設定します。設定再利用は全画像と強度を戻します。
 
 参照画像は既存の24時間期限を維持します。原本を残し、期限切れの参照は再アップロードしてください。ControlNet欄はモデルに対応する作成済みの骨格・深度・輪郭画像です。写真からの自動抽出、複数人物の領域分離、完全なキャラクター同一性はこの実装では保証しません。
+
+## Optional LoRA for a control map
+
+Register the existing control-map example unchanged. When the only reference
+role is `control_image`, the descriptor advertises zero or one ordered LoRA.
+Supply the following synthetic parameters to `workflows.build` with the returned
+template ID and digest. Replace the example ID with a managed prepared map and
+use an installed catalog name. Omit `loras` for the original graph.
+
+```json
+{
+  "width": 1280, "height": 720, "seed": 42,
+  "control_image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "control_strength": 1.0, "control_start": 0, "control_end": 1,
+  "loras": [{"name": "style.safetensors", "strength_model": 1, "strength_clip": 1}]
+}
+```
+
+The existing schema 8 recipe retains the adapter, controls and managed ID.
+The loader feeds the sampler and both text encoders. The original VAE goes to
+ControlNet and decoding. Initial-image and IPAdapter profiles remain excluded.
+This does not change declared graph policy or accept arbitrary loader nodes.
+
+For private acceptance, check queue and GPU telemetry first. Use one job at a time
+with identical prompt, negative prompt, seed, dimensions and sampling settings.
+Compare LoRA alone, map alone and both. Record VRAM and temperature during and
+after each run. Verify the PNG graph and compare facial details, anatomical hand
+sides, horizontal placement and full-body margins including fingertips and feet.
+Keep media, job IDs and measurements in private production records.

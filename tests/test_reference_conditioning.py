@@ -301,3 +301,86 @@ def test_installed_cli_writes_supported_graph_without_provider_calls(flags):
     validate_graph(graph)
     if "--initial-image" in flags:
         assert graph["5"]["inputs"]["denoise"] == 0.65
+
+
+def test_control_lora_roundtrip_and_catalog_recheck(settings):
+    models(settings)
+    store = WorkflowStore(ModelCatalog(settings), settings.workflow_dir)
+    original = graph(("control_image",))
+    definition = store.definitions.register("Map", original)
+    assert definition["parameters"]["loras"]["max_items"] == 1
+    key = definition["id"]
+    image = {"control_image": "a" * 32}
+    plain = store.build(key, image)
+    assert plain["prompt"] == original
+    store.save(plain["workflow_id"])
+    lora = {"name": "style.safetensors", "strength_model": 1.2, "strength_clip": 0.7}
+    params = dict(image, loras=[lora], control_strength=1.25, control_start=0.1, control_end=0.9)
+    built = store.build(key, params, definition_digest=definition["definition_digest"])
+    assert built["parameters"]["loras"] == [lora]
+    assert built["conditioning"]["controlnet"] == "control.safetensors"
+    nodes = built["prompt"]
+    assert nodes["10"] == {
+        "class_type": "LoraLoader",
+        "inputs": {
+            "model": ["1", 0],
+            "clip": ["1", 1],
+            "lora_name": lora["name"],
+            "strength_model": 1.2,
+            "strength_clip": 0.7,
+        },
+    }
+    for encoder in ("2", "3"):
+        assert nodes[encoder]["inputs"]["clip"] == ["10", 1]
+    sampler = nodes["5"]["inputs"]
+    assert sampler["model"] == ["10", 0]
+    assert sampler["positive"] == ["43", 0] and sampler["negative"] == ["43", 1]
+    assert nodes["43"]["inputs"] == {
+        "positive": ["2", 0],
+        "negative": ["3", 0],
+        "control_net": ["42", 0],
+        "image": ["41", 0],
+        "strength": 1.25,
+        "start_percent": 0.1,
+        "end_percent": 0.9,
+        "vae": ["1", 2],
+    }
+    for node in ("6", "40", "41", "42"):
+        assert nodes[node] == original[node]
+    assert store.build(key, dict(params, control_end=1))["prompt"] != nodes
+    store.save(built["workflow_id"])
+    restored = WorkflowStore(ModelCatalog(settings), settings.workflow_dir)
+    assert restored.prompt(restored.get(plain["workflow_id"])) == original
+    recipe = restored.get(built["workflow_id"])
+    assert recipe.images == image
+    assert restored.prompt(recipe) == nodes
+    (settings.model_root / "loras/style.safetensors").unlink()
+    with pytest.raises(ValueError, match="Model not found"):
+        restored.prompt(recipe)
+
+
+def test_control_lora_limits(settings):
+    models(settings)
+    store = WorkflowStore(ModelCatalog(settings), settings.workflow_dir)
+    lora = {"name": "style.safetensors"}
+    for roles in (ROLES, ("style_image", "control_image"), ("initial_image", "control_image")):
+        definition = store.definitions.register("Mixed", graph(roles))
+        assert definition["parameters"]["loras"]["max_items"] == 0
+        with pytest.raises(ValueError, match="LoRA limit"):
+            store.build(definition["id"], {**dict.fromkeys(roles, "a" * 32), "loras": [lora]})
+    key = store.definitions.register("Map", graph(("control_image",)))["id"]
+    params = {"control_image": "a" * 32, "loras": [lora]}
+    with pytest.raises(ValueError):
+        store.build(key, {"loras": [lora]})
+    for change in (
+        {"loras": [lora, lora]},
+        {"loras": [{"name": "missing.safetensors"}]},
+        {"loras": [dict(lora, strength_model=21)]},
+        {"loras": [dict(lora, strength_clip=float("nan"))]},
+        {"control_strength": 2.1},
+        {"control_start": 0.6, "control_end": 0.6},
+        {"control_image": "local.png"},
+        {"controlnet": "different.safetensors"},
+    ):
+        with pytest.raises(ValueError):
+            store.build(key, {**params, **change})
