@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict
 
-from .workflows import Conditioning, Parameters, ReferenceRecipe
+from .workflows import Conditioning, Parameters, Recipe, ReferenceRecipe, build_prompt
 
 IMAGE_ROLES = ("initial_image", "character_image", "style_image", "control_image")
 IMAGE_NODES = dict(zip(IMAGE_ROLES, ("8", "20", "30", "40"), strict=True))
@@ -21,7 +21,12 @@ class ReferenceDefaults(BaseModel):
     roles: tuple[str, ...]
 
 
-def conditioning_prompt(parameters, conditioning, roles):
+def reference_lora_limit(roles):
+    # Other profiles can reserve node 10 for VAEEncode or chain adapters.
+    return int(set(roles) == {"control_image"})
+
+
+def conditioning_prompt(parameters, conditioning, roles, *, catalog=None):
     from .registered_comfy import image_prompt
 
     roles = set(roles)
@@ -30,9 +35,14 @@ def conditioning_prompt(parameters, conditioning, roles):
         | ({"style_image"} if conditioning.style_adapter else set())
         | ({"control_image"} if conditioning.controlnet else set())
     )
-    if roles - {"initial_image"} != expected or parameters.loras:
+    if roles - {"initial_image"} != expected:
         raise ValueError("Reference roles do not match the declared conditioning")
-    prompt = image_prompt(parameters, reference="initial_image" in roles)
+    if parameters.loras:
+        if not reference_lora_limit(roles) or len(parameters.loras) != 1 or catalog is None:
+            raise ValueError("A single catalog LoRA requires a control-only txt2img profile")
+        prompt = build_prompt(Recipe(template="text-to-image-lora", parameters=parameters), catalog)
+    else:
+        prompt = image_prompt(parameters, reference="initial_image" in roles)
     if "initial_image" in roles:
         prompt["8"]["inputs"]["image"] = "$initial_image"
     if conditioning.clip_vision:
@@ -40,7 +50,7 @@ def conditioning_prompt(parameters, conditioning, roles):
             "class_type": "CLIPVisionLoader",
             "inputs": {"clip_name": conditioning.clip_vision},
         }
-    model = ["1", 0]
+    model = prompt["5"]["inputs"]["model"]
     for role, image_id, loader_id, apply_id in (
         ("character", "20", "21", "22"),
         ("style", "30", "31", "32"),
@@ -276,8 +286,10 @@ def build_reference(definition_id, defaults, values):
         raise ValueError("Register a new ComfyWorkFlow to change conditioning models")
     parameters = Parameters.model_validate({**defaults.parameters.model_dump(), **values})
     conditioning = Conditioning.model_validate({**defaults.conditioning.model_dump(), **controls})
-    if set(images) != set(defaults.roles) or parameters.loras:
-        raise ValueError("All declared reference images are required; LoRAs are unsupported")
+    if set(images) != set(defaults.roles):
+        raise ValueError("All declared reference images are required")
+    if len(parameters.loras) > reference_lora_limit(defaults.roles):
+        raise ValueError("LoRA limit exceeded for this reference profile")
     return ReferenceRecipe(
         definition_id=definition_id, parameters=parameters, conditioning=conditioning, images=images
     )

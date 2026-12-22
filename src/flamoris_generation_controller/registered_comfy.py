@@ -11,6 +11,7 @@ from .reference_comfy import (
     active_fields,
     build_reference,
     conditioning_prompt,
+    reference_lora_limit,
     validate_reference_graph,
 )
 from .workflows import (
@@ -267,7 +268,9 @@ class ComfyDefinitions:
         )
         for key, spec in base["parameters"].items():
             spec.update({"required": False, "default": image_defaults.model_dump(mode="json")[key]})
-        base["parameters"]["loras"].update(max_items=0, min_items=0)
+        base["parameters"]["loras"].update(
+            max_items=reference_lora_limit(defaults.roles) if conditioned else 0, min_items=0
+        )
         if conditioned:
             base["parameters"]["checkpoint"]["enum"] = [image_defaults.checkpoint]
             base["parameters"].update(active_fields(defaults))
@@ -383,7 +386,9 @@ class ComfyDefinitions:
                 for key in ("character_adapter", "style_adapter", "clip_vision", "controlnet")
             ):
                 raise ValueError("Reference model identity changed")
-            prompt = conditioning_prompt(recipe.parameters, recipe.conditioning, defaults.roles)
+            prompt = conditioning_prompt(
+                recipe.parameters, recipe.conditioning, defaults.roles, catalog=self.catalog
+            )
             if job_id is not None:
                 prompt["7"]["inputs"]["filename_prefix"] = "flamoris/" + job_id
             return prompt

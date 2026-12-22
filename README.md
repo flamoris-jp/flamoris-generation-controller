@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.9.0 accepts one optional catalog LoRA in [prepared-map txt2img](docs/REFERENCE_IMAGES.md#optional-lora-for-a-control-map).
+
 Version 2.8.0 adds [LoRA continuation](docs/LORA_TRAINING.md#continuing-from-registered-weights) from a verified parent with separate additional and cumulative steps. Fresh training remains the default.
 
 Version 2.7.0 adds 768 and 1024 px [LoRA training](docs/LORA_TRAINING.md#training-resolution). The default stays 256 px. Both previews stay 512 px.

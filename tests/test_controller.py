@@ -516,3 +516,24 @@ async def test_unknown_submission_remains_reserved_after_runtime_restart(setting
         assert len(fake.prompts) == 1 and restarted.jobs.activity()["busy"]
     finally:
         await restarted.close()
+
+
+async def test_http_control_map_with_lora(http, controller, settings):
+    from test_reference_conditioning import graph, models
+
+    models(settings)
+    definition = controller.workflows.definitions.register("Map", graph(("control_image",)))
+    params = {"control_image": "a" * 32, "loras": [{"name": "style.safetensors"}]}
+    request = {
+        "template": definition["id"],
+        "parameters": params,
+        "definition_digest": definition["definition_digest"],
+    }
+    response = await http.post("workflows.build", json=request)
+    assert response.status_code == 200
+    result = response.json()
+    assert result["images"]["control_image"] == params["control_image"]
+    assert result["prompt"]["5"]["inputs"]["model"] == ["10", 0]
+    assert result["prompt"]["5"]["inputs"]["positive"] == ["43", 0]
+    params["loras"] *= 2
+    assert (await http.post("workflows.build", json=request)).status_code == 400

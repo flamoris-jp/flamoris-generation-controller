@@ -1,7 +1,6 @@
-# Generation Controller 2.8.0
+# Generation Controller 2.9.0
 
-Continue LoRA training from an authorized archived receipt with an
-explicitly registered training alias. The original model remains available.
-Additional steps and cumulative output steps are recorded separately.
-Retain existing settings and check the installed node contract using
-docs/LORA_TRAINING.md before longer runs.
+Registered control-map-only txt2img definitions now accept one optional catalog LoRA.
+Existing definitions and schema 8 recipes need no migration. The model and both
+text encoders use the adapter while ControlNet receives the original VAE.
+No node policy or training changes are required.
