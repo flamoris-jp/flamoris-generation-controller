@@ -1,6 +1,6 @@
 # FLAMORIS Generation Controller
 
-[Studio training](docs/STUDIO_TRAINING.md) adds internal, operator-granted image and experimental YuE2 acoustic LoRA submission.
+Version 2.10.0 [Studio training](docs/STUDIO_TRAINING.md) adds internal, operator-granted image and experimental YuE2 acoustic LoRA submission.
 
 Version 2.9.0 accepts one optional catalog LoRA in [prepared-map txt2img](docs/REFERENCE_IMAGES.md#optional-lora-for-a-control-map).
 
