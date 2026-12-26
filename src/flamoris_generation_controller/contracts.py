@@ -146,7 +146,18 @@ class DetachWait(WaitOwner):
     confirm: Literal["local-only"]
 
 
+class TrainingStatus(Request):
+    owner: str = Field(pattern=r"^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
+    request_id: Digest
+
+
+class TrainingStart(TrainingStatus):
+    manifest: dict[str, Any]
+
+
 INTERNAL_OPERATIONS = {
+    "training.start": TrainingStart,
+    "training.status": TrainingStatus,
     **OPERATIONS,
     "jobs.external.list": ExternalJobs,
     "jobs.external.wait": WaitOwner,

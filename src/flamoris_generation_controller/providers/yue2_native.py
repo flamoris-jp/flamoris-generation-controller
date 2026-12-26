@@ -65,7 +65,7 @@ class NativeMusicProvider:
             raise ValueError("Native Music receipt requires reconciliation")
         self.runs[execution_id] = (job_id, recipe)
 
-    def _checkpoint(self):
+    def _checkpoint(self, *, training=False):
         self.catalog.require("checkpoint", self.config.checkpoint)
         candidates = []
         for root in self.client.settings.roots("checkpoint"):
@@ -78,6 +78,13 @@ class NativeMusicProvider:
         fd = os.open(candidates[0], os.O_RDONLY | os.O_NOFOLLOW)
         try:
             before = os.fstat(fd)
+            if training:
+                length = int.from_bytes(os.pread(fd, 8, 0), "little")
+                if not 0 < length <= 32 * 1024**2:
+                    raise ValueError("Expected a native YuE2 checkpoint")
+                header = json.loads(os.pread(fd, length, 8))
+                if not any(key.startswith("vae.encoder.") for key in header):
+                    raise ValueError("YuE2 training requires an audio encoder")
             digest = hashlib.sha256()
             total = 0
             deadline = time.monotonic() + 60

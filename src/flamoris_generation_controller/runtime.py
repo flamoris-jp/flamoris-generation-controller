@@ -42,6 +42,7 @@ from .speech import (
     SPEECH_REFERENCE_TEMPLATE,
     SPEECH_TEMPLATE,
 )
+from .studio_lora import Training
 from .transcription import (
     TRANSCRIPTION_CAPABILITY,
     TRANSCRIPTION_PROVIDER,
@@ -270,6 +271,7 @@ class GenerationController:
             self.capabilities = capabilities
             self.retention = retention
             self.jobs = jobs
+            self.training = Training(self)
             self.transfers = transfers
             self.inputs = inputs
             self.uploads = uploads
@@ -298,8 +300,9 @@ class GenerationController:
             self.owner.check()
             try:
                 await self.jobs.refresh_google()
+                await self.training.refresh()
             except (ValueError, OSError, RuntimeError):
-                logging.getLogger(__name__).warning("Google job refresh deferred")
+                logging.getLogger(__name__).warning("Background job refresh deferred")
 
     async def _shutdown(self):
         self._stop_monitor.set()
@@ -368,7 +371,9 @@ class GenerationController:
                 self._idle.set()
 
     async def _invoke(self, operation: str, args: dict, context: CallerContext):
-        if operation == "system.health":
+        if operation in {"training.start", "training.status"}:
+            result = await self.training.invoke(**args)
+        elif operation == "system.health":
             result = await self.health()
         elif operation in {"capabilities.list", "capabilities.get"}:
             _, availability = await self._provider_availability()
