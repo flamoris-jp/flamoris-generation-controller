@@ -3,7 +3,7 @@
 This optional profile uses the existing external MCP tools and the same exclusive
 Controller job slot as image generation. Enable only for trusted callers with
 training rights. Each submission can spend GPU time and leave persistent weights.
-Internal Studio submission of training recipes is rejected.
+Generic internal jobs.submit still rejects training recipes. See [dedicated Studio training](STUDIO_TRAINING.md) for the separately granted route.
 
 ## Operator setup
 

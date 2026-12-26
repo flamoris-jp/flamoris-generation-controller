@@ -92,10 +92,18 @@ class JobStore:
         self._active_job_id: str | None = None
         self._authority = Records(output_dir, "job-authority")
         self._retired_active: dict | None = None
+        self.training_id: str | None = None
         self._recover()
 
     def _recover(self):
         record = self._authority.read("active.json")
+        if (
+            record
+            and set(record) == {"training"}
+            and re.fullmatch("[0-9a-f]{64}", record["training"])
+        ):
+            self.training_id = record["training"]
+            return
         if record is None or record == {"active": None}:
             return
         try:
@@ -180,7 +188,21 @@ class JobStore:
             },
         )
 
+    def reserve_training(self, key):
+        if self._active_job() or not re.fullmatch("[a-f0-9]{64}", key):
+            raise GenerationBusyError("Training reservation unavailable")
+        self.training_id = key
+        self._authority.write("active.json", {"training": key})
+
+    def release_training(self, key):
+        if self.training_id != key:
+            raise ValueError("Training reservation mismatch")
+        self._authority.write("active.json", {"active": None})
+        self.training_id = None
+
     def _active_job(self) -> tuple[str, str] | None:
+        if self.training_id:
+            return "training", "reserved"
         if self._active_job_id is None:
             return None
         if self._retired_active is not None:

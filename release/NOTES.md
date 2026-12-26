@@ -1,6 +1,10 @@
-# Generation Controller 2.9.0
+# Generation Controller 2.10.0
 
-Registered control-map-only txt2img definitions now accept one optional catalog LoRA.
-Existing definitions and schema 8 recipes need no migration. The model and both
-text encoders use the adapter while ControlNet receives the original VAE.
-No node policy or training changes are required.
+Adds internal SheetSage2 batches, experimental YuE2 ABC planner LoRA and adapted
+composition alongside image and acoustic training. External operations are unchanged.
+Read docs/STUDIO_TRAINING.md before enabling. Music requires the separate
+ComfyUI dataset node, a compatible checkpoint, grants and private staged storage.
+Do not downgrade while a training reservation remains active.
+
+Adds separate singing permission, semantic output-layer LoRA and private WAV
+auditions. Requires local, reviewed MERT, trainer library and tokenizer head.

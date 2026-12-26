@@ -232,20 +232,22 @@ class ComfyUIClient:
                 "submission_unknown: provider returned an invalid prompt ID"
             ) from None
 
-    async def inspect(self, prompt_id: str, *, input_preview_job=None) -> dict:
+    async def inspect(self, prompt_id: str, *, input_preview_job=None, weights_only=False) -> dict:
         running, pending = await self.queue()
         # Read history after queue so a job completing between reads is seen as completed.
         data = await self._request("GET", "history/" + quote(prompt_id, safe=""))
         item = data.get(prompt_id)
         if item is not None:
-            return self._history(item, input_preview_job=input_preview_job)
+            return self._history(
+                item, input_preview_job=input_preview_job, weights_only=weights_only
+            )
         status = (
             "running" if prompt_id in running else "queued" if prompt_id in pending else "unknown"
         )
         return {"status": status, "error": None, "outputs": []}
 
     @staticmethod
-    def _history(item: dict, *, input_preview_job=None) -> dict:
+    def _history(item: dict, *, input_preview_job=None, weights_only=False) -> dict:
         try:
             status = item["status"]
             messages = status.get("messages", [])
@@ -295,7 +297,7 @@ class ComfyUIClient:
                             "type": "output",
                         }
                     )
-            if len(outputs) > 64 or (state == "completed" and not outputs):
+            if len(outputs) > 64 or (state == "completed" and not outputs and not weights_only):
                 raise ValueError
             return {"status": state, "error": error, "outputs": outputs}
         except (KeyError, TypeError, ValueError, AttributeError, IndexError):
