@@ -1,6 +1,6 @@
 # Operator-granted Studio LoRA training
 
-The authenticated internal HTTP adapter adds training.start and training.status.
+The authenticated internal HTTP adapter adds training.start, training.status and training.score.
 The external catalog stays unchanged. Generic internal jobs.submit still rejects
 LoRA recipes. Use a private trusted Studio service identity. The service asserts
 the authenticated owner UUID, never a browser-supplied account. Grant only
@@ -15,7 +15,7 @@ a UUID and collection label matching Studio. Synthetic example
 ~~~json
 {"00000000-0000-0000-0000-000000000001":{
   "Portraits":{"kind":"image","path":"/mnt/approved/images","checkpoints":["sample.safetensors"]},
-  "Album":{"kind":"music","path":"/mnt/approved/music","yue2":true}
+  "Album":{"kind":"music","path":"/mnt/approved/music","planner":true,"yue2":true}
 }}
 ~~~
 
@@ -28,7 +28,7 @@ disk limits. No automatic promotion, original deletion, or model downloads.
 - Images require the installed nodes and approvals in LORA_TRAINING.md.
   Only fresh sheet training is supported here. The server compiles and checks
   the fixed graph, validates source dimensions and uploads bounded images.
-- YuE2 requires the native music configuration in YUE2_NATIVE_MUSIC.md including
+- The acoustic profile requires the native music configuration in YUE2_NATIVE_MUSIC.md including
   the matching model digest and an encoder-equipped native checkpoint. Use
   the referenced ComfyUI source revision. Approve TrainLoraNode and SaveLoRA
   in addition to the native nodes. Install the entire repository directory
@@ -76,3 +76,32 @@ verify a short licensed clip with rank 1 and two steps, check GPU memory and
 loss, load the resulting adapter independently, and compare matched-seed audio.
 Repeat with one approved image. Live model compatibility and quality remain
 unverified until those checks succeed.
+
+## Composer profile
+
+Grant planner separately from yue2 (acoustic). Install the updated custom node
+directory and shared private stage above. Enable the pinned SheetSage2 CPU
+provider and native YuE2 configuration, including SaveLoRA. Keep the planner
+nodes off general graph allowlists. ComfyUI needs local read access to its own
+output directory. Never expose the staged data, scores, history or weights.
+
+1. sheetsage2-batch-v1 reserves the shared job slot for up to 100 files.
+   Decode pinned WAV, FLAC or MP3 to 24 kHz mono. Process one file at a time,
+   up to 600 seconds per source. Reject duration mismatch over one second.
+   Only ready tracks can be selected. Review failures before proceeding.
+   Monitor the existing provider timeout, disk budget and 128-run limit.
+   The ordinary managed transcription recipe still limits requests to 120 s.
+2. yue2-planner-v1 consumes reviewed ABC and optional lyrics and style from
+   the same owner's completed batch and dataset. Only edited fields travel
+   with the new receipt. The node freezes the backbone and fits low-rank
+   factors on model.lm_head with shifted ABC targets, including the genuine
+   end token. It samples up to 128 positions per step. Longer scores rotate
+   between opening, closing and interior spans. Keep the full prompt short
+   enough to leave 64 tokens in the selected context. Use multiple passes.
+3. yue2-compose-v1 checks the parent receipt and checkpoint, verifies the
+   adapter digest, patches a cloned CLIP and returns ABC only. Compare strengths
+   zero and one at the same seed. Neither semantic singing nor timbre trains here.
+
+This is experimental. CI simulates providers. Validate a licensed track on the
+target runtime before production. Do not restart during CPU transcription.
+A lost process association requires operator reconciliation, never blind retry.

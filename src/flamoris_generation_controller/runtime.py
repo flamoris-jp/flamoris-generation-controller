@@ -371,7 +371,9 @@ class GenerationController:
                 self._idle.set()
 
     async def _invoke(self, operation: str, args: dict, context: CallerContext):
-        if operation in {"training.start", "training.status"}:
+        if operation == "training.score":
+            result = self.training.score(**args)
+        elif operation in {"training.start", "training.status"}:
             result = await self.training.invoke(**args)
         elif operation == "system.health":
             result = await self.health()

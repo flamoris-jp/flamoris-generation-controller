@@ -416,6 +416,7 @@ class _Run:
     execution_id: str
     recipe: TranscriptionRecipe
     deadline: float
+    batch_duration: float | None = None
     process: object | None = None
     snapshot: JobSnapshot = field(default_factory=lambda: JobSnapshot(status="unknown"))
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -488,7 +489,7 @@ class SheetSage2Provider:
             "--preset",
             "default",
             "--max-seconds",
-            str(run.recipe.parameters.max_seconds),
+            str(600 if run.batch_duration else run.recipe.parameters.max_seconds),
             "--local-files-only",
         ]
         if run.recipe.parameters.melody_only:
@@ -542,6 +543,33 @@ class SheetSage2Provider:
                 "Native transcription local resources/input unavailable"
             ) from exc
         run = _Run(execution_id, request.payload, time.monotonic() + self.config.timeout_seconds)
+        return await self._spawn(run, metadata)
+
+    async def submit_score(self, wav):
+        """Internal training-only source. Preserve ordinary managed-input recipe bounds."""
+        self._check()
+        if (
+            self._closed
+            or len(self._runs) >= MAX_RUNS
+            or (
+                self.stage_root.exists()
+                and len(list(islice(self.stage_root.iterdir(), MAX_RUNS))) >= MAX_RUNS
+            )
+        ):
+            raise SubmissionRejected("SheetSage2 at capacity")
+        seconds = validate_input_wav(wav)
+        key = uuid4().hex
+        with AssetFiles(self.stage_root, key) as files:
+            files.write("input.wav", wav)
+            os.mkdir("outputs", mode=0o700, dir_fd=files.fd)
+        recipe = TranscriptionRecipe(parameters={"audio": key})
+        run = _Run(
+            key, recipe, time.monotonic() + self.config.timeout_seconds, batch_duration=seconds
+        )
+        return await self._spawn(run, {})
+
+    async def _spawn(self, run, metadata):
+        execution_id = run.execution_id
         self._runs[execution_id] = run
         # CPU-only execution does not inherit runtime-switching or credential variables.
         env = {
@@ -710,7 +738,8 @@ class SheetSage2Provider:
             seconds = result.get("duration_seconds")
             if (
                 type(seconds) not in (int, float)
-                or not 0 < seconds <= run.recipe.parameters.max_seconds + 1
+                or not 0 < seconds <= (run.batch_duration or run.recipe.parameters.max_seconds) + 1
+                or (run.batch_duration and abs(seconds - run.batch_duration) > 1)
             ):
                 raise ValueError("Invalid transcription duration")
             counts = {}
@@ -762,7 +791,7 @@ class SheetSage2Provider:
                 **transcription_profile(),
                 "source_revision": self.config.source_revision,
                 "duration_seconds": seconds,
-                "max_seconds": run.recipe.parameters.max_seconds,
+                "max_seconds": 600 if run.batch_duration else run.recipe.parameters.max_seconds,
                 "melody_only": run.recipe.parameters.melody_only,
                 **counts,
                 "warnings": warnings,

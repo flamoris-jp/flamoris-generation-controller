@@ -17,6 +17,7 @@ from .contracts import ControllerError, Request
 from .durable import Records
 from .image_decode import decode_image
 from .jobs import GenerationBusyError
+from .planner import BATCH, COMPOSE, PLAN, Planner
 from .providers.base import SubmissionRejected, execution_identity
 
 MIB = 1024**2
@@ -215,7 +216,7 @@ async def prepare(controller, policy, record, job):
     return graph
 
 
-class Training:
+class Training(Planner):
     def __init__(self, controller):
         self.controller = controller
         self.jobs = controller.jobs
@@ -231,7 +232,9 @@ class Training:
     @staticmethod
     def public(row):
         return {
-            k: row[k] for k in ("id", "job_id", "status", "output", "sha256", "reason") if k in row
+            k: row[k]
+            for k in ("id", "job_id", "status", "output", "sha256", "reason", "tracks", "abc")
+            if k in row
         }
 
     async def invoke(self, owner, request_id, manifest=None):
@@ -240,7 +243,11 @@ class Training:
             if row:
                 if row["owner"] != owner:
                     raise ControllerError("forbidden")
-                if not manifest and row["status"] not in TERMINAL:
+                if (
+                    not manifest
+                    and self.jobs.training_id == request_id
+                    and row["status"] not in TERMINAL
+                ):
                     await self.refresh_locked()
                     row = self.read(request_id)
                 return self.public(row)
@@ -252,23 +259,45 @@ class Training:
             policy = grant(owner, manifest["dataset"])
             if policy["kind"] != manifest["kind"] or policy["kind"] not in {"image", "music"}:
                 raise ControllerError("forbidden")
+            profile = manifest.get("profile", "")
+            if profile in {BATCH, PLAN, COMPOSE} and (
+                policy["kind"] != "music" or policy.get("planner") is not True
+            ):
+                raise ControllerError("forbidden")
+            if profile == BATCH:
+                sources = manifest["sources"]
+                if (
+                    not 1 <= len(sources) <= 100
+                    or sum(s["media"]["size_bytes"] for s in sources) > 8192 * MIB
+                ):
+                    raise ValueError("Invalid batch")
             job = uuid4().hex
             row = dict(id=request_id, owner=owner, job_id=job, status="preparing")
+            row.update(profile=profile, dataset=manifest["dataset"])
+            if profile == BATCH:
+                row.update(
+                    sources=sources, tracks=["waiting"] * len(sources), cursor=0, status="running"
+                )
             async with self.jobs._submit_lock:
                 if self.jobs._active_job():
                     raise GenerationBusyError("Generation busy")
                 self.save(row)
                 self.jobs.reserve_training(request_id)
+            if profile == BATCH:
+                return await self.advance(row)
             try:
-                prompt = await prepare(self.controller, policy, manifest, job)
+                if profile in {PLAN, COMPOSE}:
+                    prompt, row["model"] = await self.planner_graph(manifest, job, policy)
+                else:
+                    prompt = await prepare(self.controller, policy, manifest, job)
                 running, pending = await self.controller.client.queue()
                 if running or pending:
                     return await self.finish(row, "failed", "provider_busy")
-                row.update(
-                    status="unknown",
-                    rank=prompt["7"]["inputs"]["rank"],
-                    steps=prompt["7"]["inputs"]["steps"],
-                )
+                row["status"] = "unknown"
+                if profile != COMPOSE:
+                    row.update(
+                        rank=prompt["7"]["inputs"]["rank"], steps=prompt["7"]["inputs"]["steps"]
+                    )
                 self.save(row)
             except Exception:
                 return await self.finish(row, "failed", "preflight")
@@ -304,6 +333,9 @@ class Training:
         if row["status"] in TERMINAL:
             await self.finish(row, row["status"])
             return
+        if row.get("profile") == BATCH:
+            await self.advance(row)
+            return
         if row["status"] == "preparing":
             await self.finish(row, "failed", "interrupted_before_submit")
             return
@@ -311,7 +343,13 @@ class Training:
             return
         client = self.controller.client
         status = (await client.inspect(row["execution"], weights_only=True))["status"]
-        if status == "completed":
+        if status == "completed" and row.get("profile") == COMPOSE:
+            try:
+                row["abc"] = await self.composition_result(row)
+            except (KeyError, ValueError):
+                await self.finish(row, "failed", "invalid_score")
+                return
+        elif status == "completed":
             try:
                 async with asyncio.timeout(90):
                     result = await lora_training.receipt(client, row["job_id"], row)

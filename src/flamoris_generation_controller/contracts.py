@@ -151,6 +151,10 @@ class TrainingStatus(Request):
     request_id: Digest
 
 
+class TrainingScore(TrainingStatus):
+    index: int = Field(ge=0, le=99)
+
+
 class TrainingStart(TrainingStatus):
     manifest: dict[str, Any]
 
@@ -158,6 +162,7 @@ class TrainingStart(TrainingStatus):
 INTERNAL_OPERATIONS = {
     "training.start": TrainingStart,
     "training.status": TrainingStatus,
+    "training.score": TrainingScore,
     **OPERATIONS,
     "jobs.external.list": ExternalJobs,
     "jobs.external.wait": WaitOwner,
