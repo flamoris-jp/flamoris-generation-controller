@@ -17,8 +17,8 @@ from .contracts import ControllerError, Request
 from .durable import Records
 from .image_decode import decode_image
 from .jobs import GenerationBusyError
-from .planner import BATCH, COMPOSE, PLAN, Planner
-from .providers.base import SubmissionRejected, execution_identity
+from .planner import BATCH, COMPOSE, HEAR, PLAN, SING, Planner
+from .providers.base import OutputPayloadInvalid, SubmissionRejected, execution_identity
 
 MIB = 1024**2
 MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
@@ -260,9 +260,11 @@ class Training(Planner):
             if policy["kind"] != manifest["kind"] or policy["kind"] not in {"image", "music"}:
                 raise ControllerError("forbidden")
             profile = manifest.get("profile", "")
-            if profile in {BATCH, PLAN, COMPOSE} and (
+            if profile in {BATCH, PLAN, COMPOSE, SING, HEAR} and (
                 policy["kind"] != "music" or policy.get("planner") is not True
             ):
+                raise ControllerError("forbidden")
+            if profile in (SING, HEAR) and policy.get("singing") is not True:
                 raise ControllerError("forbidden")
             if profile == BATCH:
                 sources = manifest["sources"]
@@ -286,7 +288,7 @@ class Training(Planner):
             if profile == BATCH:
                 return await self.advance(row)
             try:
-                if profile in {PLAN, COMPOSE}:
+                if profile in {PLAN, COMPOSE, SING, HEAR}:
                     prompt, row["model"] = await self.planner_graph(manifest, job, policy)
                 else:
                     prompt = await prepare(self.controller, policy, manifest, job)
@@ -294,7 +296,9 @@ class Training(Planner):
                 if running or pending:
                     return await self.finish(row, "failed", "provider_busy")
                 row["status"] = "unknown"
-                if profile != COMPOSE:
+                if profile == HEAR:
+                    row["preview"] = manifest["parameters"]
+                if profile not in (COMPOSE, HEAR):
                     row.update(
                         rank=prompt["7"]["inputs"]["rank"], steps=prompt["7"]["inputs"]["steps"]
                     )
@@ -343,7 +347,13 @@ class Training(Planner):
             return
         client = self.controller.client
         status = (await client.inspect(row["execution"], weights_only=True))["status"]
-        if status == "completed" and row.get("profile") == COMPOSE:
+        if status == "completed" and row.get("profile") == HEAR:
+            try:
+                row["audio_digest"] = hashlib.sha256(await self.audition(row)).hexdigest()
+            except (KeyError, ValueError, OutputPayloadInvalid):
+                await self.finish(row, "failed", "invalid_audio")
+                return
+        elif status == "completed" and row.get("profile") == COMPOSE:
             try:
                 row["abc"] = await self.composition_result(row)
             except (KeyError, ValueError):

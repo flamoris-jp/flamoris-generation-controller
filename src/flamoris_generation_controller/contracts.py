@@ -163,6 +163,7 @@ INTERNAL_OPERATIONS = {
     "training.start": TrainingStart,
     "training.status": TrainingStatus,
     "training.score": TrainingScore,
+    "training.audio": TrainingStatus,
     **OPERATIONS,
     "jobs.external.list": ExternalJobs,
     "jobs.external.wait": WaitOwner,

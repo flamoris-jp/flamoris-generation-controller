@@ -5,3 +5,6 @@ composition alongside image and acoustic training. External operations are uncha
 Read docs/STUDIO_TRAINING.md before enabling. Music requires the separate
 ComfyUI dataset node, a compatible checkpoint, grants and private staged storage.
 Do not downgrade while a training reservation remains active.
+
+Adds separate singing permission, semantic output-layer LoRA and private WAV
+auditions. Requires local, reviewed MERT, trainer library and tokenizer head.

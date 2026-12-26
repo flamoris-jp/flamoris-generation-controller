@@ -105,3 +105,45 @@ output directory. Never expose the staged data, scores, history or weights.
 This is experimental. CI simulates providers. Validate a licensed track on the
 target runtime before production. Do not restart during CPU transcription.
 A lost process association requires operator reconciliation, never blind retry.
+
+## Optional experimental singing profile
+
+Set both planner and singing to true on a music grant. The additional
+training.audio operation stays private. Keep the acoustic grant independent.
+
+Install the updated custom node package. In its Python environment expose only
+the reviewed yue2_trainer library from
+[soul0710/ComfyUI-YuE2-Trainer2](
+https://github.com/soul0710/ComfyUI-YuE2-Trainer2/tree/6a9355efff60589d93b41b569676f09d5db85d09/yue2_trainer)
+and its dependencies. No extra node registration is required. Configure
+
+- FLAMORIS_YUE2_MERT as an absolute local m-a-p/MERT-v2-FullSong directory,
+  including feature extractor, configuration, model code and safetensors.
+  The library executes local custom model code. Audit and pin those files,
+  keep resources operator-owned and read-only and run offline.
+- FLAMORIS_YUE2_HEAD as an absolute path to tokenizer_head_joint_v9.safetensors
+  from Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4.
+- FLAMORIS_YUE2_HEAD_SHA256 as its verified lowercase SHA-256. Review licenses
+  separately before use. The service does not provision these dependencies.
+
+yue2-singing-v1 verifies selected originals again and stages private 24 kHz mono
+WAVs (up to 28.8 MB per song). CPU MERT feature extraction and code prediction
+run sequentially. Predicted whole-mix codes at 25 Hz are approximate. Supply
+accurate performed lyrics, including repeats and readings. No isolated stems,
+forced alignment, phoneme labels or voice cloning. The loss covers only semantic
+codes and the genuine music terminator after a full text and ABC prefix.
+Long music sequences use rotating windows. Shorten a score or increase context
+if fewer than 64 positions remain. Exclude instrumental tracks.
+
+For a 16 GiB pilot start with one short song, rank 2, 2048–4096 context and
+two steps. The frozen 3B AR backbone is roughly 6 GiB at BF16. Rank 2 has
+373504 trainable parameters. The 128-position FP32 logit tensor is about
+90 MiB. Other buffers, device kernels, model residency and allocation overhead
+are additional. Measure peak usage on the target accelerator before scaling.
+Only a CPU stand-in and simulated provider paths have been tested.
+
+Use yue2-audition-v1 to compare strengths 0 and 1 with identical ABC, style,
+lyrics and seeds. This applies a verified adapter to semantic generation and
+uses native synthesis for 8–30 seconds within the configured duration limit.
+The owner may retrieve WAV while the matching history and output remain.
+No semantic or audio data is written into the ABC MIDI export.

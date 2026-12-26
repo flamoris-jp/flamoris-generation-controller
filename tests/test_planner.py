@@ -40,7 +40,7 @@ async def test_batch_train_compose(settings, tmp_path, monkeypatch):
     _, info, config = fixture_contract(settings, tmp_path)
     config.declared_comfy_nodes.append("SaveLoRA")
     owner = str(uuid4())
-    grant = dict(kind="music", path=str(tmp_path), planner=True)
+    grant = dict(kind="music", path=str(tmp_path), planner=True, singing=True)
     monkeypatch.setenv("FLAMORIS_STUDIO_TRAINING", json.dumps({owner: {"songs": grant}}))
     monkeypatch.setenv("FLAMORIS_YUE2_TRAIN_STAGE", str(tmp_path))
     song = tmp_path / "test.flac"
@@ -59,6 +59,19 @@ async def test_batch_train_compose(settings, tmp_path, monkeypatch):
             return httpx.Response(200, json=dict(prompt_id="demo", node_errors={}))
         if path == "/history/demo":
             outputs = {"9": {"text": [ABC]}} if len(graphs) == 2 else {}
+            if len(graphs) == 4:
+                prefix = graphs[-1]["8"]["inputs"]["filename_prefix"].split("/")[-1]
+                outputs = {
+                    "8": {
+                        "audio": [
+                            dict(
+                                filename=prefix + "_00001.flac", subfolder="flamoris", type="output"
+                            )
+                        ]
+                    },
+                    "9": {"text": [ABC]},
+                    "10": {"text": ["4"]},
+                }
             return httpx.Response(
                 200,
                 json={
@@ -66,6 +79,8 @@ async def test_batch_train_compose(settings, tmp_path, monkeypatch):
                 },
             )
         if path == "/view":
+            if len(graphs) == 4:
+                return httpx.Response(200, content=song.read_bytes())
             header = json.dumps(
                 {
                     "model.lm_head.lora_down.weight": dict(
@@ -138,6 +153,36 @@ async def test_batch_train_compose(settings, tmp_path, monkeypatch):
         assert result["abc"] == ABC
         assert graphs[1]["5"]["inputs"]["digest"] == trained["sha256"]
         assert graphs[1]["2"]["inputs"]["clip"] == ["5", 0]
+        singing = await run(
+            "yue2-singing-v1",
+            dict(
+                parent=batch["id"],
+                items=[dict(index=1, lyrics="la")],
+                rank=2,
+                seed=42,
+                steps=2,
+                context=512,
+            ),
+        )
+        assert graphs[2]["7"]["class_type"] == "FlamorisTrainSinging"
+        assert validate_input_wav((tmp_path / singing["job_id"] / "0.wav").read_bytes()) == 4
+        preview = await run(
+            "yue2-audition-v1",
+            dict(
+                parent=singing["id"],
+                abc=ABC,
+                strength=0.5,
+                lyrics="la",
+                seconds=12,
+                style="test",
+                seed=42,
+            ),
+        )
+        assert graphs[3]["3"]["inputs"]["clip"] == ["11", 0]
+        assert graphs[3]["11"]["inputs"]["digest"] == singing["sha256"]
+        assert (await call("audio", request_id=preview["id"])).data.startswith(b"RIFF")
+        with pytest.raises(ControllerError):
+            await runtime.training.audio(str(uuid4()), preview["id"])
     finally:
         await runtime.close()
 
@@ -185,3 +230,62 @@ def test_planner_cpu():
     assert torch.equal(frozen, model.lm_head.weight)
     assert all(p.grad is None for p in model.parameters())
     assert result["model.lm_head.lora_up.weight"].abs().sum() > 0
+
+    clip.tokenize = lambda *a, **kw: dict(prefix=[1], abc_ids=[2])
+    with torch.inference_mode():
+        result = node.fit(
+            clip,
+            [dict(abc=ABC, lyrics="la", style="test", codes=[1, 2] * 60)],
+            2,
+            3,
+            80,
+            42,
+            mm,
+            4,
+            3,
+            SimpleNamespace(update=lambda _: None),
+            (5, 6, 7, 8),
+        )
+    up = result["model.lm_head.lora_up.weight"]
+    assert up[:6].count_nonzero() == 0 and up[15:].count_nonzero() == 0
+    assert up[7:15].count_nonzero() > 0
+    assert torch.equal(frozen, model.lm_head.weight)
+
+
+def test_local_semantic_bridge(tmp_path, monkeypatch):
+    import sys
+    import wave
+    from contextlib import nullcontext
+
+    np = pytest.importorskip("numpy")
+    path = Path(__file__).parents[1] / "comfy_nodes" / "flamoris_yue2_dataset" / "__init__.py"
+    spec = importlib.util.spec_from_file_location("semantic_test", path)
+    node = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(node)
+    head = tmp_path / "head.safetensors"
+    head.write_bytes(b"fixture")
+    monkeypatch.setenv("FLAMORIS_YUE2_MERT", str(tmp_path))
+    monkeypatch.setenv("FLAMORIS_YUE2_HEAD", str(head))
+    monkeypatch.setenv("FLAMORIS_YUE2_HEAD_SHA256", hashlib.sha256(head.read_bytes()).hexdigest())
+
+    def encoder(h, m, device):
+        assert h == head and m == str(tmp_path) and device == "cpu"
+        return nullcontext(SimpleNamespace(mert=None, processor=None, head=None))
+
+    module = SimpleNamespace(
+        SemanticTokenizer=encoder,
+        mert_features=lambda m, p, x, i: x,
+        predict=lambda h, x: np.zeros(len(x) // 960, dtype=np.int32),
+    )
+    monkeypatch.setitem(sys.modules, "yue2_trainer.semantic", module)
+    wav = tmp_path / "0.wav"
+    with wave.open(str(wav), "wb") as f:
+        f.setparams((1, 2, 24000, 0, "NONE", ""))
+        f.writeframes(bytes(48000))
+    rows = [dict(audio_sha256=hashlib.sha256(wav.read_bytes()).hexdigest())]
+    mm = SimpleNamespace(throw_exception_if_processing_interrupted=lambda: None)
+    node.semantic_codes(tmp_path, rows, mm)
+    assert len(rows[0]["codes"]) == 25
+    head.write_bytes(b"changed")
+    with pytest.raises(ValueError):
+        node.semantic_codes(tmp_path, rows, mm)

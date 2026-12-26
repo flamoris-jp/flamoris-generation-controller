@@ -114,7 +114,51 @@ def window(tokens, context, visit, rng, end):
     return prefix + body, len(prefix) - 1 + skip, target[skip:]
 
 
-def fit(clip, rows, rank, steps, context, seed, mm, end, eod, progress):
+def semantic_codes(folder, rows, mm):
+    """Approved local trainer library only. No ComfyUI plugin registration required."""
+    import io
+    import wave
+
+    import numpy as np
+    from yue2_trainer.semantic import SemanticTokenizer, mert_features, predict
+
+    root = Path(os.environ["FLAMORIS_YUE2_MERT"])
+    head = Path(os.environ["FLAMORIS_YUE2_HEAD"])
+    if (
+        not root.is_absolute()
+        or not root.is_dir()
+        or root.resolve() != root
+        or not head.is_absolute()
+        or head.resolve() != head
+        or head.suffix != ".safetensors"
+    ):
+        raise ValueError("Local semantic resources required")
+    checked(head, os.environ["FLAMORIS_YUE2_HEAD_SHA256"], 512 * 1024**2)
+    interrupt = mm.throw_exception_if_processing_interrupted
+    with SemanticTokenizer(head, str(root), device="cpu") as encoder:
+        for i, row in enumerate(rows):
+            interrupt()
+            raw = checked(folder / f"{i}.wav", row["audio_sha256"], 30 * 1024**2)
+            with wave.open(io.BytesIO(raw), "rb") as f:
+                if (f.getframerate(), f.getnchannels(), f.getsampwidth()) != (24000, 1, 2):
+                    raise ValueError("Invalid semantic audio")
+                mono = (
+                    np.frombuffer(f.readframes(f.getnframes()), dtype="<i2").astype(np.float32)
+                    / 32768
+                )
+            features = mert_features(encoder.mert, encoder.processor, mono, interrupt)
+            codes = predict(encoder.head, features)
+            if (
+                codes.ndim != 1
+                or codes.dtype.kind not in "iu"
+                or len(codes) < 25
+                or abs(len(codes) - len(mono) / 960) > 3
+            ):
+                raise ValueError("Semantic duration mismatch")
+            row["codes"] = codes.tolist()
+
+
+def fit(clip, rows, rank, steps, context, seed, mm, end, eod, progress, semantic=None):
     import random
 
     import torch
@@ -139,9 +183,19 @@ def fit(clip, rows, rank, steps, context, seed, mm, end, eod, progress):
     ]
     if steps < len(samples):
         raise ValueError("Use at least one step per song")
-    for sample in samples:
+    abc_end = end
+    if semantic:
+        start, end, first, count = semantic
+        if first + count > vocab or not 0 < end < first:
+            raise ValueError("Invalid codec vocabulary")
+    for sample, row in zip(samples, rows, strict=True):
         if any(t < 0 or t >= eod for t in sample["abc_ids"]):
             raise ValueError("Reserved token in score")
+        if semantic:
+            if not row["lyrics"].strip() or any(not 0 <= t < count for t in row["codes"]):
+                raise ValueError("Lyrics and valid semantic tokens required")
+            sample["prefix"] = sample["prefix"] + sample["abc_ids"] + [abc_end, start]
+            sample["abc_ids"] = [first + t for t in row["codes"]]
         window(sample, context, 0, rng, end)
     with torch.inference_mode(False), torch.enable_grad():
         init = torch.Generator(device="cpu").manual_seed(seed)
@@ -163,7 +217,8 @@ def fit(clip, rows, rank, steps, context, seed, mm, end, eod, progress):
             if targets[-1] == end and chosen[-1] != len(targets) - 1:
                 chosen[-1] = len(targets) - 1
             with torch.no_grad():
-                clip.load_model(sample)
+                # Estimate only this prefill, without reserving the entire song again.
+                clip.load_model(dict(sample, prefix=ids, abc_ids=[], max_tokens=0))
                 x = torch.tensor([ids], device=device, dtype=torch.long)
                 states = model(x, dtype=dtype)[0][0]
                 h = states[[offset + i for i in chosen]]
@@ -172,8 +227,13 @@ def fit(clip, rows, rank, steps, context, seed, mm, end, eod, progress):
             target = torch.tensor([targets[i] for i in chosen], device=device)
             optimizer.zero_grad(set_to_none=True)
             scores = logits + F.linear(F.linear(h.float(), down), up)
-            scores[:, eod:end] = -torch.inf
-            scores[:, end + 1 :] = -torch.inf
+            if semantic:
+                scores[:, :end] = -torch.inf
+                scores[:, end + 1 : first] = -torch.inf
+                scores[:, first + count :] = -torch.inf
+            else:
+                scores[:, eod:end] = -torch.inf
+                scores[:, end + 1 :] = -torch.inf
             loss = F.cross_entropy(scores, target)
             if not torch.isfinite(loss):
                 raise ValueError("Non-finite planner loss")
@@ -193,6 +253,7 @@ def job_key(job, digest):
 
 
 class TrainPlanner:
+    singing = False
     RETURN_TYPES = ("LORA_MODEL",)
     FUNCTION = "train"
     CATEGORY = "training/music"
@@ -223,10 +284,32 @@ class TrainPlanner:
         rows = json.loads(checked(folder / "dataset.json", digest, 16 * 1024**2))["rows"]
         if not 1 <= len(rows) <= 100:
             raise ValueError("Invalid song count")
+        semantic = None
+        if self.singing:
+            from comfy.text_encoders.yue2 import CODEC_OFFSET, CODEC_SIZE, MUSIC_END, MUSIC_START
+
+            semantic_codes(folder, rows, mm)
+            semantic = (MUSIC_START, MUSIC_END, CODEC_OFFSET, CODEC_SIZE)
         with mm.cuda_device_context(clip.patcher.load_device):
             return (
-                fit(clip, rows, rank, steps, context, seed, mm, ABC_END, EOD, ProgressBar(steps)),
+                fit(
+                    clip,
+                    rows,
+                    rank,
+                    steps,
+                    context,
+                    seed,
+                    mm,
+                    ABC_END,
+                    EOD,
+                    ProgressBar(steps),
+                    semantic,
+                ),
             )
+
+
+class TrainSinging(TrainPlanner):
+    singing = True
 
 
 class ApplyPlanner:
@@ -270,4 +353,8 @@ class ApplyPlanner:
         return (result,)
 
 
-NODE_CLASS_MAPPINGS.update(FlamorisTrainPlanner=TrainPlanner, FlamorisApplyPlanner=ApplyPlanner)
+NODE_CLASS_MAPPINGS.update(
+    FlamorisTrainSinging=TrainSinging,
+    FlamorisTrainPlanner=TrainPlanner,
+    FlamorisApplyPlanner=ApplyPlanner,
+)

@@ -11,13 +11,19 @@ from pathlib import Path
 import av
 from pydantic import Field
 
-from .contracts import ControllerError, Digest, Request
+from .contracts import AssetContent, ControllerError, Digest, Request
 from .lora_training import weight_prefix
 from .music_score import validate_abc_text
 from .providers.base import ProviderError, SubmissionRejected, SubmissionUnknown
 from .yue2_native import NativeMusicRecipe
-from .yue2_native_comfy import build_native_music_prompt, completed_outputs
+from .yue2_native_comfy import (
+    build_native_music_prompt,
+    completed_outputs,
+    decode_native_music_flac,
+)
 
+SING = "yue2-singing-v1"
+HEAR = "yue2-audition-v1"
 BATCH = "sheetsage2-batch-v1"
 PLAN = "yue2-planner-v1"
 COMPOSE = "yue2-compose-v1"
@@ -45,6 +51,28 @@ class Compose(Request):
     lyrics: str = Field(max_length=4096)
     seed: int = Field(ge=0, le=2**32 - 1)
     strength: float = Field(ge=0, le=1.5, allow_inf_nan=False)
+
+
+class Audition(Compose):
+    abc: str = Field(min_length=1, max_length=32768)
+    lyrics: str = Field(min_length=1, max_length=4096)
+    seconds: int = Field(ge=8, le=30)
+
+
+def audition_recipe(params, digest):
+    opts = Audition.model_validate(params)
+    return NativeMusicRecipe(
+        template="music-native-generate",
+        profile_digest=digest,
+        parameters=dict(
+            style=opts.style,
+            lyrics=opts.lyrics,
+            score_source="provided",
+            abc=opts.abc,
+            semantic=dict(seed=opts.seed, max_duration=float(opts.seconds)),
+            acoustic=dict(seed=opts.seed),
+        ),
+    )
 
 
 def full_wav(root, entry):
@@ -85,7 +113,7 @@ def material(root, source):
     return result
 
 
-def stage_scores(job, rows):
+def stage_scores(job, rows, audio=None):
     parent = Path(os.environ["FLAMORIS_YUE2_TRAIN_STAGE"])
     if (
         not parent.is_absolute()
@@ -95,10 +123,18 @@ def stage_scores(job, rows):
     ):
         raise ValueError("Stage unavailable")
     folder = parent / job
+    folder.mkdir(mode=0o750)
+    if audio:
+        root, sources = audio
+        for i, (source, row) in enumerate(zip(sources, rows, strict=True)):
+            if not row["lyrics"].strip():
+                raise ValueError("Missing singing lyrics")
+            data = full_wav(root, source["media"])
+            row["audio_sha256"] = hashlib.sha256(data).hexdigest()
+            (folder / f"{i}.wav").write_bytes(data)
     raw = json.dumps({"rows": rows}, ensure_ascii=False).encode()
     if len(raw) > 16 * 1024**2:
         raise ValueError("Score set too large")
-    folder.mkdir(mode=0o750)
     (folder / "dataset.json").write_bytes(raw)
     return hashlib.sha256(raw).hexdigest()
 
@@ -200,15 +236,20 @@ class Planner:
         return self.public(row)
 
     async def planner_graph(self, record, job, policy):
-        trainer = record["profile"] == PLAN
-        opts = (Options if trainer else Compose).model_validate(record["parameters"])
+        profile = record["profile"]
+        trainer = profile in (PLAN, SING)
+        if profile in (SING, HEAR) and policy.get("singing") is not True:
+            raise ControllerError("forbidden")
+        opts = (Options if trainer else Audition if profile == HEAR else Compose).model_validate(
+            record["parameters"]
+        )
         parent = self.read(opts.parent)
         if (
             not parent
             or parent["owner"] != record["owner"]
             or parent.get("dataset") != record["dataset"]
             or parent["status"] != "completed"
-            or parent.get("profile") != (BATCH if trainer else PLAN)
+            or parent.get("profile") != (BATCH if trainer else SING if profile == HEAR else PLAN)
             or policy.get("planner") is not True
             or record["kind"] != "music"
         ):
@@ -229,11 +270,14 @@ class Planner:
                 rows.append(source)
             if "SaveLoRA" not in self.controller.settings.declared_comfy_nodes:
                 raise ValueError("SaveLoRA disabled")
-            digest = await asyncio.to_thread(stage_scores, job, rows)
+            audio = None
+            if profile == SING:
+                audio = (Path(policy["path"]), [parent["sources"][s.index] for s in opts.items])
+            digest = await asyncio.to_thread(stage_scores, job, rows, audio)
             graph = {
                 "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": checkpoint}},
                 "7": {
-                    "class_type": "FlamorisTrainPlanner",
+                    "class_type": "FlamorisTrainSinging" if audio else "FlamorisTrainPlanner",
                     "inputs": {
                         "clip": ["1", 1],
                         "job": job,
@@ -259,8 +303,11 @@ class Planner:
                     "composition": {"seed": opts.seed},
                 },
             )
+            if profile == HEAR:
+                recipe = audition_recipe(record["parameters"], native.config.digest)
             graph = build_native_music_prompt(recipe, native.config, job)
-            graph["5"] = {
+            patch = "11" if profile == HEAR else "5"
+            graph[patch] = {
                 "class_type": "FlamorisApplyPlanner",
                 "inputs": {
                     "clip": ["1", 1],
@@ -270,7 +317,7 @@ class Planner:
                     "strength": opts.strength,
                 },
             }
-            graph["2"]["inputs"]["clip"] = ["5", 0]
+            graph["3" if profile == HEAR else "2"]["inputs"]["clip"] = [patch, 0]
         await self.controller.client.object_info(graph)
         return graph, native.config.digest
 
@@ -283,3 +330,34 @@ class Planner:
             parameters={"style": "validation"},
         )
         return completed_outputs(item, recipe, row["job_id"])[0]
+
+    async def audition(self, row):
+        native = self.controller.providers.get("comfyui-music")
+        recipe = audition_recipe(row["preview"], row["model"])
+        item = (await native._history(row["execution"]))[row["execution"]]
+        _, seconds, audio = completed_outputs(item, recipe, row["job_id"])
+        raw = await self.controller.client.download(audio)
+        return await asyncio.to_thread(decode_native_music_flac, raw, seconds)
+
+    async def audio(self, owner, request_id):
+        from .studio_lora import grant
+
+        row = self.read(request_id)
+        if (
+            not row
+            or row["owner"] != owner
+            or row.get("profile") != HEAR
+            or row["status"] != "completed"
+        ):
+            raise ControllerError("forbidden")
+        policy = grant(owner, row["dataset"])
+        if (
+            policy.get("singing") is not True
+            or policy.get("planner") is not True
+            or policy["kind"] != "music"
+        ):
+            raise ControllerError("forbidden")
+        wav = await self.audition(row)
+        if hashlib.sha256(wav).hexdigest() != row["audio_digest"]:
+            raise ValueError("Preview changed")
+        return AssetContent(wav, "audio/wav", "wav")
