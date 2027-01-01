@@ -1,4 +1,11 @@
-# Generation Controller 2.10.0
+# Generation Controller 2.10.1
+
+Accepts a second explicit upstream native YuE2 source revision. Descriptors
+report the configured revision; node approval, interface, manifest, checkpoint
+and queue checks remain mandatory. Preflight rejection identifies a bounded
+stage without exposing raw diagnostics. Live qualification remains required.
+
+Retains the 2.10.0 training features:
 
 Adds internal SheetSage2 batches, experimental YuE2 ABC planner LoRA and adapted
 composition alongside image and acoustic training. External operations are unchanged.

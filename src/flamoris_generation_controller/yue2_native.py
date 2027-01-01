@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, field_validator
 
 from .models import model_name
-from .yue2_native_descriptor import native_yue2_controls
+from .yue2_native_descriptor import NativeYuE2SourceRevision, native_yue2_controls
 from .yue2_native_graph import NativeYuE2Policy
 from .yue2_native_parameters import NativeYuE2Parameters, _Parameters
 
@@ -30,7 +30,7 @@ NODES = frozenset(
 
 
 class NativeMusicConfig(_Parameters):
-    source_revision: Literal["c21722a1c0b596629d055ac5f55490f42859ecdb"]
+    source_revision: NativeYuE2SourceRevision
     checkpoint: str = Field(strict=True, max_length=256)
     checkpoint_sha256: str = Field(pattern=r"^[a-f0-9]{64}$", strict=True)
     node_manifest: str = Field(pattern=r"^sha256:[a-f0-9]{64}$", strict=True)
@@ -103,7 +103,7 @@ def native_music_descriptor(config, template):
         "readiness": {"status": "not-attested"},
         "native_music": {
             "profile": "yue2-comfy-v1",
-            "source_revision": SOURCE,
+            "source_revision": config.source_revision,
             "profile_digest": config.digest,
         },
         "controls": {

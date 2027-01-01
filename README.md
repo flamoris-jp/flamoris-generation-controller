@@ -1,5 +1,7 @@
 # FLAMORIS Generation Controller
 
+Version 2.10.1 extends [native YuE2 music](docs/YUE2_NATIVE_MUSIC.md) to a second explicit upstream ComfyUI source revision and preserves per-submission node and checkpoint approval.
+
 Version 2.10.0 [Studio training](docs/STUDIO_TRAINING.md) adds internal, operator-granted image LoRA, SheetSage2 batches, experimental YuE2 composer LoRA, adapted ABC generation and optional singing and acoustic training.
 
 Version 2.9.0 accepts one optional catalog LoRA in [prepared-map txt2img](docs/REFERENCE_IMAGES.md#optional-lora-for-a-control-map).

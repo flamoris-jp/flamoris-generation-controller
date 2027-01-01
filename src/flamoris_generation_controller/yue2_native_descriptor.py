@@ -4,8 +4,18 @@ This is a preparation descriptor, not an enabled workflow descriptor. Studio mus
 not expose submission until a matched registered recipe/authority exists.
 """
 
+from typing import Literal, get_args
+
 from .yue2_native_graph import NativeYuE2Policy
 from .yue2_native_parameters import NativeYuE2Parameters
+
+
+# Explicit upstream source contracts; installed nodes and weights still require approval.
+NativeYuE2SourceRevision = Literal[
+    "c21722a1c0b596629d055ac5f55490f42859ecdb",
+    "c194dd00cd42aa18d9dbf27d977bf6b85d9ea565",
+]
+NATIVE_YUE2_SOURCE_REVISIONS = get_args(NativeYuE2SourceRevision)
 
 
 def native_yue2_controls(policy: NativeYuE2Policy) -> dict:
