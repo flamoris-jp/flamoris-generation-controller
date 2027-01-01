@@ -32,6 +32,17 @@ unset by default. Example values below are synthetic and not runnable approvals:
 }
 ```
 
+The exact supported operator-declared upstream source revisions are:
+
+- `c21722a1c0b596629d055ac5f55490f42859ecdb` (existing contract)
+- `c194dd00cd42aa18d9dbf27d977bf6b85d9ea565` (additional contract)
+
+Other revisions, abbreviations and case variants are rejected. The descriptor
+reports the configured revision, and the complete configuration (including that
+revision and the manifest) remains part of the immutable profile digest. The
+operator must independently verify the checked-out upstream revision; a config
+value and a successful node check do not attest the installed source tree.
+
 The checkpoint must be a unique ordinary `checkpoint` catalog entry. Its exact
 bytes are hashed without deserializing weights before POST. The canonical node
 manifest covers bounded `/object_info` input/output definitions for all nine
@@ -45,9 +56,16 @@ native recipes; active receipts must be reconciled with the previous authority.
 
 Topology follows [upstream YuE2 nodes](https://github.com/Comfy-Org/ComfyUI/blob/c21722a1c0b596629d055ac5f55490f42859ecdb/comfy_extras/nodes_yue2.py)
 and [PreviewAny](https://github.com/Comfy-Org/ComfyUI/blob/c21722a1c0b596629d055ac5f55490f42859ecdb/comfy_extras/nodes_preview_any.py),
-plus the official Text to Music template. Live installed specs and checkpoint
+plus the official Text to Music template. The native YuE2 and PreviewAny node
+source blobs agree at both supported revisions, but the underlying model and
+runtime code differ. Review the exact installed implementation and complete
+local GPU acceptance separately. Live installed specs and checkpoint
 identity are rechecked before submission; fixture agreement is not installation
-evidence.
+evidence. When changing revisions, review the live node definitions and
+checkpoint identity before explicitly approving a new private configuration.
+Do not automatically refresh a mismatched manifest or rewrite recipes/receipts.
+Preflight rejection exposes only the bounded stage (recipe, node_approval,
+node_specification, node_interface, node_manifest, checkpoint or queue).
 
 ## Independent stages and outputs
 

@@ -113,6 +113,7 @@ class NativeMusicProvider:
 
     async def submit(self, request, job_id):
         recipe = request.payload
+        stage = "recipe"
         try:
             if not isinstance(recipe, NativeMusicRecipe) or request.operation != recipe.operation:
                 raise ValueError("Invalid native Music route")
@@ -130,21 +131,27 @@ class NativeMusicProvider:
                 ),
             )
             full = build_native_music_prompt(prototype, self.config, job_id)
+            stage = "node_approval"
             if not NODES <= set(self.client.settings.declared_comfy_nodes):
                 raise ValueError("Native Music nodes are not approved")
+            stage = "node_specification"
             specs = await self.client.object_info(full)
+            stage = "node_interface"
             validate_native_music_nodes(specs, full)
             validate_native_music_nodes(
                 {cls: specs[cls] for cls in {n["class_type"] for n in prompt.values()}}, prompt
             )
+            stage = "node_manifest"
             if node_manifest(specs) != self.config.node_manifest:
                 raise ValueError("Native Music node manifest changed")
+            stage = "checkpoint"
             await asyncio.to_thread(self._checkpoint)
+            stage = "queue"
             running, pending = await self.client.queue()
             if running or pending:
                 raise ValueError("ComfyUI is busy")
         except (ValueError, ProviderError, TimeoutError, OSError) as error:
-            raise SubmissionRejected("Native Music preflight rejected") from error
+            raise SubmissionRejected(f"Native Music preflight rejected ({stage})") from error
         # The JobStore reservation already exists. Pre-submit and accepted receipts
         # preserve crash/ack uncertainty; this adapter never retries POST.
         record = {"job_id": job_id, "recipe": recipe.model_dump(mode="json"), "execution_id": None}

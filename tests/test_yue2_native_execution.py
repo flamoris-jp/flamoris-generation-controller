@@ -11,7 +11,13 @@ import pytest
 from flamoris_generation_controller.jobs import GenerationBusyError
 from flamoris_generation_controller.providers.base import SubmissionRejected, SubmissionUnknown
 from flamoris_generation_controller.runtime import GenerationController
-from flamoris_generation_controller.yue2_native import NODES, NativeMusicConfig, NativeMusicRecipe
+from flamoris_generation_controller.yue2_native import (
+    NODES,
+    SOURCE,
+    NativeMusicConfig,
+    NativeMusicRecipe,
+    native_music_descriptor,
+)
 from flamoris_generation_controller.yue2_native_comfy import (
     PORTS,
     build_native_music_prompt,
@@ -20,12 +26,14 @@ from flamoris_generation_controller.yue2_native_comfy import (
 )
 from flamoris_generation_controller.yue2_native_parameters import NativeYuE2Parameters
 
+REVISIONS = (SOURCE, "c194dd00cd42aa18d9dbf27d977bf6b85d9ea565")
 
-def fixture_contract(settings, tmp_path):
+
+def fixture_contract(settings, tmp_path, revision=SOURCE):
     checkpoint = "base.safetensors"
     payload = (settings.model_root / "checkpoints" / checkpoint).read_bytes()
     cfg = NativeMusicConfig(
-        source_revision="c21722a1c0b596629d055ac5f55490f42859ecdb",
+        source_revision=revision,
         checkpoint=checkpoint,
         checkpoint_sha256=hashlib.sha256(payload).hexdigest(),
         node_manifest="sha256:" + "0" * 64,
@@ -160,8 +168,10 @@ class NativeFake:
         ("music-native-generate", "off"),
     ],
 )
-async def test_native_music_real_pipeline(settings, tmp_path, template, source):
-    _cfg, specs, settings = fixture_contract(settings, tmp_path)
+@pytest.mark.parametrize("revision", REVISIONS)
+async def test_native_music_real_pipeline(settings, tmp_path, template, source, revision):
+    cfg, specs, settings = fixture_contract(settings, tmp_path, revision)
+    assert native_music_descriptor(cfg, template)["native_music"]["source_revision"] == revision
     fake = NativeFake(specs)
     controller = GenerationController(settings, transport=httpx.MockTransport(fake.handle))
     try:
@@ -236,14 +246,15 @@ async def test_lost_ack_and_queue_disappearance_never_resubmit(settings, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_manifest_or_model_mutation_rejects_before_post(settings, tmp_path):
-    _cfg, specs, settings = fixture_contract(settings, tmp_path)
+@pytest.mark.parametrize("revision", REVISIONS)
+async def test_manifest_or_model_mutation_rejects_before_post(settings, tmp_path, revision):
+    _cfg, specs, settings = fixture_contract(settings, tmp_path, revision)
     fake = NativeFake(specs)
     c = GenerationController(settings, transport=httpx.MockTransport(fake.handle))
     try:
         workflow = c.workflows.build("music-compose", {"style": "synthetic"})["workflow_id"]
         specs["PreviewAny"]["output"] = ["AUDIO"]
-        with pytest.raises(SubmissionRejected):
+        with pytest.raises(SubmissionRejected, match="node_interface"):
             await c.jobs.submit(workflow)
         assert not fake.prompts and c.jobs.activity()["busy"] is False
     finally:
@@ -263,14 +274,15 @@ def test_audio_decode_limits_and_score_capture_are_not_quality_claims():
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_change_rejects_before_post(settings, tmp_path):
-    _cfg, specs, settings = fixture_contract(settings, tmp_path)
+@pytest.mark.parametrize("revision", REVISIONS)
+async def test_checkpoint_change_rejects_before_post(settings, tmp_path, revision):
+    _cfg, specs, settings = fixture_contract(settings, tmp_path, revision)
     fake = NativeFake(specs)
     c = GenerationController(settings, transport=httpx.MockTransport(fake.handle))
     try:
         workflow = c.workflows.build("music-compose", {"style": "synthetic"})["workflow_id"]
         (settings.model_root / "checkpoints" / "base.safetensors").write_bytes(b"changed bytes")
-        with pytest.raises(SubmissionRejected):
+        with pytest.raises(SubmissionRejected, match="checkpoint"):
             await c.jobs.submit(workflow)
         assert fake.prompts == [] and c.jobs.activity()["busy"] is False
     finally:
@@ -305,5 +317,42 @@ async def test_foreign_output_namespace_fails_closed(settings, tmp_path):
         fake.history["native-1"]["outputs"]["8"]["audio"][0]["filename"] = "../foreign.flac"
         assert (await c.jobs.status(job["job_id"]))["status"] == "failed"
         assert fake.downloads == 0
+    finally:
+        await c.close()
+
+
+def test_revision_is_exact_and_part_of_immutable_profile(settings, tmp_path):
+    old, _, _ = fixture_contract(settings, tmp_path)
+    revised = NativeMusicConfig.model_validate(
+        {**old.model_dump(), "source_revision": REVISIONS[1]}
+    )
+    assert NativeMusicConfig.model_validate_json(old.model_dump_json()).digest == old.digest
+    assert old.digest != revised.digest
+    for revision in ("0" * 40, REVISIONS[1][:12], REVISIONS[1].upper()):
+        with pytest.raises(ValueError):
+            NativeMusicConfig.model_validate({**old.model_dump(), "source_revision": revision})
+    recipe = NativeMusicRecipe(
+        template="music-native-generate",
+        profile_digest=old.digest,
+        parameters=NativeYuE2Parameters(style="synthetic"),
+    )
+    with pytest.raises(ValueError):
+        build_native_music_prompt(recipe, revised, "a" * 32)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revision", REVISIONS)
+async def test_valid_interface_manifest_drift_rejects_before_post(settings, tmp_path, revision):
+    _cfg, specs, settings = fixture_contract(settings, tmp_path, revision)
+    fake = NativeFake(specs)
+    c = GenerationController(settings, transport=httpx.MockTransport(fake.handle))
+    try:
+        workflow = c.workflows.build("music-compose", {"style": "synthetic"})["workflow_id"]
+        specs["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0].append(
+            "synthetic-other.safetensors"
+        )
+        with pytest.raises(SubmissionRejected, match="node_manifest"):
+            await c.jobs.submit(workflow)
+        assert not fake.prompts and c.jobs.activity()["busy"] is False
     finally:
         await c.close()
