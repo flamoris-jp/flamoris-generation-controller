@@ -9,7 +9,6 @@ from typing import Literal, get_args
 from .yue2_native_graph import NativeYuE2Policy
 from .yue2_native_parameters import NativeYuE2Parameters
 
-
 # Explicit upstream source contracts; installed nodes and weights still require approval.
 NativeYuE2SourceRevision = Literal[
     "c21722a1c0b596629d055ac5f55490f42859ecdb",

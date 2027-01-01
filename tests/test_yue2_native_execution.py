@@ -26,7 +26,6 @@ from flamoris_generation_controller.yue2_native_comfy import (
 )
 from flamoris_generation_controller.yue2_native_parameters import NativeYuE2Parameters
 
-
 REVISIONS = (SOURCE, "c194dd00cd42aa18d9dbf27d977bf6b85d9ea565")
 
 
